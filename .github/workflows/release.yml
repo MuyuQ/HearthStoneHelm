@@ -1,0 +1,217 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & publish (e.g. v1.2.0)"
+        required: true
+        type: string
+        default: "v1.2.0"
+      prerelease:
+        description: "Mark this GitHub Release as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: Build & Verify macOS Apple Silicon (arm64)
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      signed_mode: ${{ steps.sign_setup.outputs.signed_mode }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building release tag=${TAG} (version=${VERSION})"
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Run Python regression tests
+        run: |
+          uv sync --frozen
+          uv run pytest -q
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Frontend & Desktop dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir desktop install --frozen-lockfile
+
+      - name: Sync version into desktop/package.json
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.app_version }}"
+          node -e '
+            const fs = require("fs");
+            const p = "desktop/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+          ' "$VERSION"
+
+      - name: Import macOS signing certificate (if secrets configured)
+        id: sign_setup
+        shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          RELEASE_CODE_SIGN_IDENTITY: ${{ secrets.RELEASE_CODE_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$MACOS_CERT_P12_BASE64" ] && [ -n "$MACOS_CERT_PASSWORD" ] && [ -n "$RELEASE_CODE_SIGN_IDENTITY" ]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/hearthstonehelm-release.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            CERT_PATH="$RUNNER_TEMP/release-cert.p12"
+
+            echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+            echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+            echo "signed_mode=certificate" >> "$GITHUB_OUTPUT"
+          else
+            echo "No release signing secrets configured — falling back to ad-hoc CI release signing."
+            echo "keychain_path=" >> "$GITHUB_OUTPUT"
+            echo "signed_mode=adhoc" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build macOS Apple Silicon DMG & ZIP
+        shell: bash
+        env:
+          RELEASE_CODE_SIGN_IDENTITY: ${{ secrets.RELEASE_CODE_SIGN_IDENTITY }}
+          RELEASE_KEYCHAIN_PATH: ${{ steps.sign_setup.outputs.keychain_path }}
+        run: |
+          if [ "${{ steps.sign_setup.outputs.signed_mode }}" = "certificate" ]; then
+            make release-mac \
+              RELEASE_CODE_SIGN_IDENTITY="$RELEASE_CODE_SIGN_IDENTITY" \
+              RELEASE_KEYCHAIN_PATH="$RELEASE_KEYCHAIN_PATH"
+          else
+            ALLOW_ADHOC_RELEASE=1 make release-mac
+          fi
+          ls -lh dist/mac/
+          cat dist/mac/SHA256SUMS.txt
+
+      - name: Clean up temporary CI keychain
+        if: always() && steps.sign_setup.outputs.keychain_path != ''
+        shell: bash
+        run: |
+          security delete-keychain "${{ steps.sign_setup.outputs.keychain_path }}" || true
+          rm -f "$RUNNER_TEMP/release-cert.p12"
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-release
+          path: dist/mac/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Download macOS release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-arm64-release
+          path: release-assets/mac
+
+      - name: Prepare Release Notes
+        id: notes
+        shell: bash
+        run: |
+          TAG="${{ needs.build-macos.outputs.release_tag }}"
+          VER="${{ needs.build-macos.outputs.app_version }}"
+          SIGNED="${{ needs.build-macos.outputs.signed_mode }}"
+          SHA_BLOCK="$(cat release-assets/mac/SHA256SUMS.txt)"
+
+          cat <<EOF > release_notes.md
+          ## HearthStoneHelm · 炉石星舵 ${TAG}
+
+          面向 **Apple Silicon（M1 / M2 / M3 / M4，`arm64`）macOS** 的《炉石传说》神经搜索决策与智能自动化桌面客户端（**标准天梯实机已上传说**，支持全自动挂机与只读 AI 提示悬浮窗）。
+
+          ### 安装说明（macOS Apple Silicon）
+          1. 下载下方 **`HearthStoneHelm-${VER}-arm64.dmg`**（或 `HearthStoneHelm-${VER}-arm64-mac.zip`）；
+          2. 将 **`HearthStoneHelm.app`** 拖入 `/Applications` 并启动；
+          3. 首次启动会自动弹出 **3 步新手引导**：依次完成 macOS 辅助功能 / 屏幕录制授权与依赖一键下载（支持清华 TUNA / 中科大 USTC / 官方源），无需手动 `git clone` 或配置环境。
+          EOF
+
+          if [ "$SIGNED" = "adhoc" ]; then
+            cat <<'EOF' >> release_notes.md
+
+          > **首次打开提示（Ad-Hoc 签名版本）**：若 macOS 提示“无法验证开发者”或“应用已损坏”，在终端执行一次以下命令解除隔离标记即可正常打开：
+          > ```bash
+          > xattr -cr /Applications/HearthStoneHelm.app
+          > ```
+          EOF
+          fi
+
+          cat <<EOF >> release_notes.md
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          ${SHA_BLOCK}
+          \`\`\`
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build-macos.outputs.release_tag }}
+          name: HearthStoneHelm ${{ needs.build-macos.outputs.release_tag }} (macOS Apple Silicon)
+          body_path: release_notes.md
+          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
+          make_latest: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) && 'false' || 'true' }}
+          generate_release_notes: true
+          files: |
+            release-assets/mac/HearthStoneHelm-*-arm64.dmg
+            release-assets/mac/HearthStoneHelm-*-arm64-mac.zip
+            release-assets/mac/SHA256SUMS.txt

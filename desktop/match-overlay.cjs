@@ -1,0 +1,174 @@
+const { BrowserWindow, ipcMain, screen } = require('electron');
+const path = require('path');
+
+function bindMatchOverlay(main, getBackendUrl) {
+  let panel = null;
+  let latest = null;
+  let ready = false;
+  let height = 0;
+  let stopRect = null;
+  let pointerTimer = null;
+  let interactive = false;
+  let expiry = null;
+
+  // A transparent Electron window still consumes clicks. Only the physical
+  // rectangle of the Ant Design stop button should ever receive them.
+  function hitTest() {
+    if (!panel || panel.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const { x: left, y: top } = panel.getContentBounds();
+    const x = cursor.x - left;
+    const y = cursor.y - top;
+    const pad = 4;
+    const overStop = Boolean(
+      stopRect &&
+      x >= stopRect.left - pad &&
+      x <= stopRect.right + pad &&
+      y >= stopRect.top - pad &&
+      y <= stopRect.bottom + pad
+    );
+    if (interactive !== overStop) {
+      if (overStop) {
+        panel.setIgnoreMouseEvents(false);
+      } else {
+        panel.setIgnoreMouseEvents(true, { forward: true });
+      }
+      interactive = overStop;
+    }
+  }
+
+  function hide() {
+    clearTimeout(expiry);
+    clearInterval(pointerTimer);
+    pointerTimer = null;
+    latest = null;
+    if (panel && !panel.isDestroyed()) {
+      panel.setIgnoreMouseEvents(true, { forward: true });
+      panel.hide();
+    }
+    interactive = false;
+  }
+
+  function destroy() {
+    hide();
+    panel?.destroy();
+    panel = null;
+  }
+
+  function position() {
+    const game = latest?.window;
+    if (!game || !height || !ready || !panel || panel.isDestroyed()) return;
+    const rect = process.platform === 'win32' ? screen.screenToDipRect(null, game) : game;
+    const inset = Math.round(Math.min(12, rect.width * 0.008));
+    // Compute exact left edge of leftmost minion on a full 7-minion board (logical x = 472 in 1920x1080)
+    // using Unity Hearthstone's height-fit rule so the HUD NEVER overlaps any opponent minion!
+    const scale = Math.min(rect.height / 1080, rect.width / 1440);
+    const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
+    const boardSafeRight = Math.floor(logicalOriginX + 472 * scale) - 6;
+    const maxSafeWidth = Math.max(256, boardSafeRight - inset);
+    const width = Math.round(Math.min(maxSafeWidth, Math.max(276, Math.min(352, rect.width * 0.22))));
+    const bounds = {
+      x: Math.round(rect.x) + inset,
+      y: Math.round(rect.y) + inset,
+      width,
+      height: Math.min(height, Math.round(rect.height) - 2 * inset),
+    };
+    const current = panel.getBounds();
+    if (Object.keys(bounds).some(key => current[key] !== bounds[key])) panel.setBounds(bounds);
+    if (!panel.isVisible()) panel.showInactive();
+    if (stopRect && latest.automatic) {
+      hitTest();
+      if (!pointerTimer) {
+        pointerTimer = setInterval(hitTest, 32);
+      }
+    } else if (pointerTimer) {
+      clearInterval(pointerTimer);
+      pointerTimer = null;
+      if (interactive) {
+        panel.setIgnoreMouseEvents(true, { forward: true });
+        interactive = false;
+      }
+    }
+  }
+
+  function create(url) {
+    ready = false;
+    height = 0;
+    stopRect = null;
+    const win = new BrowserWindow({
+      title: '炉石星舵 · 对局',
+      width: 370, height: 500, show: false, frame: false,
+      transparent: true, backgroundColor: '#00000000',
+      focusable: false, skipTaskbar: true, resizable: false,
+      acceptFirstMouse: true,
+      maximizable: false, minimizable: false, fullscreenable: false,
+      ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        additionalArguments: ['--hs-match-overlay'],
+        contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      },
+    });
+    panel = win;
+    win.setIgnoreMouseEvents(true, { forward: true });
+    win.setAlwaysOnTop(true, 'screen-saver');
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+    }
+    win.on('closed', () => {
+      if (panel !== win) return;
+      panel = null;
+      hide();
+    });
+    win.webContents.on('render-process-gone', () => win.destroy());
+    win.loadURL(url).catch(err => {
+      console.error('对局浮窗加载失败', err);
+      if (!win.isDestroyed()) win.destroy();
+    });
+  }
+
+  function update(event, data) {
+    if (event.sender !== main.webContents) return;
+    const url = getBackendUrl();
+    if (!url || !data?.window) {
+      if (latest) hide();
+      return;
+    }
+    if (latest && latest.id !== data.id) hide();
+    latest = data;
+    clearTimeout(expiry);
+    expiry = setTimeout(hide, 5000);
+    if (!panel) create(url);
+    if (ready) {
+      panel.webContents.send('hs:match-data', data);
+      position();
+    }
+  }
+
+  function onReady(event) {
+    if (event.sender !== panel?.webContents) return;
+    ready = true;
+    if (latest) panel.webContents.send('hs:match-data', latest);
+  }
+
+  function onLayout(event, measuredHeight, button) {
+    if (event.sender !== panel?.webContents) return;
+    height = measuredHeight;
+    stopRect = button;
+    position();
+  }
+
+  ipcMain.on('hs:match-update', update);
+  ipcMain.on('hs:match-ready', onReady);
+  ipcMain.on('hs:match-layout', onLayout);
+  main.webContents.on('did-start-loading', destroy);
+  main.webContents.on('render-process-gone', destroy);
+  main.once('closed', () => {
+    destroy();
+    ipcMain.off('hs:match-update', update);
+    ipcMain.off('hs:match-ready', onReady);
+    ipcMain.off('hs:match-layout', onLayout);
+  });
+}
+
+module.exports = { bindMatchOverlay };

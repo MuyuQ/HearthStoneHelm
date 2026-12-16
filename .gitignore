@@ -1,0 +1,49 @@
+# Python & uv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime logs & local user config
+log/
+logs/
+arriver/log/
+arriver/logs/
+arriver/ui_config.json
+arriver/ui_log_last.txt
+ui_config.json
+ui_log_last.txt
+
+# Build & release outputs
+dist/
+.env.local
+desktop/backend-locator.json
+
+# Node / Frontend / Electron builds
+node_modules/
+frontend/node_modules/
+frontend/dist/
+desktop/node_modules/
+desktop/web-dist/
+desktop/release/
+
+# HearthPilot C# build outputs & downloaded checkpoints
+hearthpilot/**/bin/
+hearthpilot/**/obj/
+hearthpilot/exp/bin/
+hearthpilot/exp/obj/
+hearthpilot/fasterstone/**/bin/
+hearthpilot/fasterstone/**/obj/
+hearthpilot/checkpoints/*.pt
+hearthpilot/checkpoints/*.downloading
+hearthpilot/data/
+hearthpilot/client/config.json
+hearthpilot/client/advisor_trace.log
+
+# OS metadata
+.DS_Store
+Thumbs.db

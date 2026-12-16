@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "cards": {
+    "BE_013": {
+      "ability_panel": ["BE_013t1", "BE_013t2", "BE_013t3", "BE_013t4"],
+      "ability_target_required": [false, false, true, false]
+    },
+    "BE_017": {
+      "ability_panel": ["BE_017t5", "BE_017t4", "BE_017t3", "BE_017t6"],
+      "ability_target_required": [false, true, false, true]
+    },
+    "BE_009": {
+      "ability_panel": ["BE_009t1", "BE_009t2", "BE_009t3", "BE_009t4"],
+      "ability_target_required": [false, true, false, false]
+    },
+    "BE_784": {
+      "ability_panel": ["BE_784t1", "BE_784t3", "BE_784t2", "BE_784t4"],
+      "ability_target_required": [false, false, false, false]
+    },
+    "AV_205p": {
+      "choose_one_options": ["AV_205pb", "AV_205a"]
+    },
+    "JAIL_446hp": {
+      "hero_power_slot": "secondary"
+    }
+  }
+}

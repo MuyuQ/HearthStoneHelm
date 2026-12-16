@@ -1,0 +1,1194 @@
+"""Cross-platform first-run runtime bootstrapper & mirror-aware dependency installer.
+
+Covers BOTH the Operation Layer AND the full `hearthpilot/` Strategy/Simulation Layer:
+1. `uv` package manager
+2. Operation Layer (`pyproject.toml`) + HearthPilot Python dependencies (`hearthpilot/requirements.txt`: PyTorch, NumPy, etc.)
+3. HearthPilot `.NET 10 SDK >= 10.0.402` (required by `hearthpilot/fasterstone/global.json`)
+4. HearthPilot `FasterStone` C# simulator NuGet restore + `Experiment.dll` Release build + `advisor-live-smoke` verification
+5. HearthPilot neural checkpoint (`hearthpilot-r12a-eotv3-mild-18k.pt`) auto-download + strict SHA-256 verification
+6. Hearthstone `log.config` & `client.config` (`FileSizeLimit.Int=-1`) auto-provisioning
+
+Supports selectable package mirrors:
+- `tuna`: Tsinghua University Open Source Mirror (TUNA) + domestic NuGet/GitHub Release acceleration
+- `ustc`: USTC Open Source Software Mirror + domestic NuGet/GitHub Release acceleration
+- `official`: Official Upstream (PyPI, NuGet.org, Microsoft .NET CDN, GitHub Releases)
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+IS_WIN = os.name == "nt" or sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+
+MIN_DOTNET_SDK_VERSION = (10, 0, 402)
+
+DEFAULT_CHECKPOINT_FILENAME = "hearthpilot-r12a-eotv3-mild-18k.pt"
+DEFAULT_CHECKPOINT_SHA256 = "8409979e1b591e2bf92ecdcc135c8001a41d40419eb18275805179e3caa4022a"
+OFFICIAL_CHECKPOINT_URL = (
+    f"https://github.com/AmazingAmbudance/HearthPilot/releases/latest/download/{DEFAULT_CHECKPOINT_FILENAME}"
+)
+
+MIRROR_SOURCES: dict[str, dict[str, Any]] = {
+    "tuna": {
+        "key": "tuna",
+        "label": "清华大学开源软件镜像站 (TUNA · 国内推荐)",
+        "label_en": "Tsinghua University Mirror (TUNA)",
+        "pypi_index": "https://pypi.tuna.tsinghua.edu.cn/simple",
+        "pypi_host": "pypi.tuna.tsinghua.edu.cn",
+        "nuget_sources": [
+            "https://repo.huaweicloud.com/repository/nuget/v3/index.json",
+            "https://api.nuget.org/v3/index.json",
+        ],
+        "dotnet_feeds": [
+            "https://builds.dotnet.microsoft.com/dotnet",
+            "https://dotnetcli.azureedge.net/dotnet",
+        ],
+        "checkpoint_urls": [
+            f"https://ghfast.top/{OFFICIAL_CHECKPOINT_URL}",
+            f"https://gh-proxy.com/{OFFICIAL_CHECKPOINT_URL}",
+            OFFICIAL_CHECKPOINT_URL,
+        ],
+    },
+    "ustc": {
+        "key": "ustc",
+        "label": "中国科学技术大学开源镜像站 (USTC)",
+        "label_en": "USTC Open Source Mirror",
+        "pypi_index": "https://pypi.mirrors.ustc.edu.cn/simple",
+        "pypi_host": "pypi.mirrors.ustc.edu.cn",
+        "nuget_sources": [
+            "https://repo.huaweicloud.com/repository/nuget/v3/index.json",
+            "https://api.nuget.org/v3/index.json",
+        ],
+        "dotnet_feeds": [
+            "https://builds.dotnet.microsoft.com/dotnet",
+            "https://dotnetcli.azureedge.net/dotnet",
+        ],
+        "checkpoint_urls": [
+            f"https://ghfast.top/{OFFICIAL_CHECKPOINT_URL}",
+            f"https://gh-proxy.com/{OFFICIAL_CHECKPOINT_URL}",
+            OFFICIAL_CHECKPOINT_URL,
+        ],
+    },
+    "official": {
+        "key": "official",
+        "label": "官方镜像源 (Official PyPI / NuGet / Microsoft / GitHub)",
+        "label_en": "Official Upstream (PyPI / NuGet / Microsoft / GitHub)",
+        "pypi_index": "https://pypi.org/simple",
+        "pypi_host": "pypi.org",
+        "nuget_sources": [
+            "https://api.nuget.org/v3/index.json",
+        ],
+        "dotnet_feeds": [
+            "https://builds.dotnet.microsoft.com/dotnet",
+            "https://dotnetcli.azureedge.net/dotnet",
+        ],
+        "checkpoint_urls": [
+            OFFICIAL_CHECKPOINT_URL,
+        ],
+    },
+}
+
+
+def mirror_options() -> list[dict[str, str]]:
+    return [
+        {
+            "key": item["key"],
+            "label": item["label"],
+            "label_en": item["label_en"],
+            "pypi_index": item["pypi_index"],
+        }
+        for item in MIRROR_SOURCES.values()
+    ]
+
+
+def normalize_mirror(mirror: Optional[str]) -> str:
+    key = str(mirror or "").strip().lower()
+    return key if key in MIRROR_SOURCES else "tuna"
+
+
+def _augmented_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
+    home = Path.home()
+    extra_dirs = (
+        [
+            str(home / ".dotnet"),
+            str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet"),
+            str(home / ".local" / "bin"),
+            str(home / ".cargo" / "bin"),
+        ]
+        if IS_WIN
+        else [
+            str(home / ".dotnet"),
+            str(home / ".local" / "bin"),
+            str(home / ".cargo" / "bin"),
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/local/share/dotnet",
+            "/usr/bin",
+            "/bin",
+        ]
+    )
+    env = dict(os.environ)
+    path_key = next((k for k in env if k.lower() == "path"), "PATH")
+    cur_parts = [p for p in env.get(path_key, "").split(os.pathsep) if p]
+    merged: list[str] = []
+    for p in [*extra_dirs, *cur_parts]:
+        if p and p not in merged:
+            merged.append(p)
+    env[path_key] = os.pathsep.join(merged)
+    if (home / ".dotnet").is_dir() and not env.get("DOTNET_ROOT"):
+        env["DOTNET_ROOT"] = str(home / ".dotnet")
+    env["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
+    env["DOTNET_NOLOGO"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def find_uv_binary(env: Optional[dict[str, str]] = None) -> Optional[str]:
+    home = Path.home()
+    candidates = (
+        [
+            home / ".local" / "bin" / "uv.exe",
+            home / ".cargo" / "bin" / "uv.exe",
+        ]
+        if IS_WIN
+        else [
+            home / ".local" / "bin" / "uv",
+            home / ".cargo" / "bin" / "uv",
+            Path("/opt/homebrew/bin/uv"),
+            Path("/usr/local/bin/uv"),
+        ]
+    )
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    search_path = (env or _augmented_env()).get("PATH")
+    return shutil.which("uv", path=search_path)
+
+
+def find_venv_python(project_root: Path) -> Optional[Path]:
+    candidates = (
+        [
+            project_root / ".venv" / "Scripts" / "python.exe",
+            project_root / "runtime" / "python" / "python.exe",
+        ]
+        if IS_WIN
+        else [
+            project_root / ".venv" / "bin" / "python3",
+            project_root / ".venv" / "bin" / "python",
+        ]
+    )
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def find_dotnet_binary(env: Optional[dict[str, str]] = None) -> Optional[str]:
+    home = Path.home()
+    candidates = (
+        [
+            home / ".dotnet" / "dotnet.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "dotnet" / "dotnet.exe",
+        ]
+        if IS_WIN
+        else [
+            home / ".dotnet" / "dotnet",
+            Path("/opt/homebrew/bin/dotnet"),
+            Path("/usr/local/share/dotnet/dotnet"),
+            Path("/usr/local/bin/dotnet"),
+        ]
+    )
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    search_path = (env or _augmented_env()).get("PATH")
+    return shutil.which("dotnet", path=search_path)
+
+
+def _parse_semver_tuple(ver_text: str) -> tuple[int, int, int]:
+    m = re.match(r"^\s*(\d+)\.(\d+)\.(\d+)", ver_text or "")
+    if not m:
+        return (0, 0, 0)
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _read_required_dotnet_sdk(project_root: Path) -> tuple[int, int, int]:
+    global_json = project_root / "hearthpilot" / "fasterstone" / "global.json"
+    if global_json.is_file():
+        try:
+            data = json.loads(global_json.read_text(encoding="utf-8"))
+            ver = str((data.get("sdk") or {}).get("version") or "").strip()
+            parsed = _parse_semver_tuple(ver)
+            if parsed[0] >= 10:
+                return parsed
+        except Exception:
+            pass
+    return MIN_DOTNET_SDK_VERSION
+
+
+def _check_dotnet10(
+    dotnet_bin: Optional[str],
+    project_root: Path,
+    env: dict[str, str],
+) -> tuple[bool, bool, str]:
+    """Return `(has_net10_runtime, has_required_net10_sdk, detail)`."""
+    req_sdk = _read_required_dotnet_sdk(project_root)
+    req_str = f"{req_sdk[0]}.{req_sdk[1]}.{req_sdk[2]}"
+    if not dotnet_bin:
+        return False, False, f"未检测到 dotnet（HearthPilot 需 .NET SDK >= {req_str}，一键下载将自动安装）"
+
+    has_runtime = False
+    has_sdk = False
+    runtime_ver = ""
+    best_sdk_tuple = (0, 0, 0)
+    best_sdk_str = ""
+    try:
+        rt = subprocess.run(
+            [dotnet_bin, "--list-runtimes"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            env=env,
+        )
+        for line in (rt.stdout or "").splitlines():
+            if "Microsoft.NETCore.App 10." in line:
+                has_runtime = True
+                parts = line.strip().split()
+                if len(parts) >= 2:
+                    runtime_ver = parts[1]
+                break
+    except Exception:
+        pass
+    try:
+        sd = subprocess.run(
+            [dotnet_bin, "--list-sdks"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            env=env,
+        )
+        for line in (sd.stdout or "").splitlines():
+            ver_token = (line.strip().split() or [""])[0]
+            vt = _parse_semver_tuple(ver_token)
+            if vt[0] == req_sdk[0] and vt >= best_sdk_tuple:
+                best_sdk_tuple = vt
+                best_sdk_str = ver_token
+        if best_sdk_tuple >= req_sdk:
+            has_sdk = True
+    except Exception:
+        pass
+
+    if has_sdk:
+        return True, True, f".NET SDK {best_sdk_str} >= {req_str} ({dotnet_bin})"
+    if best_sdk_tuple > (0, 0, 0):
+        return (
+            has_runtime,
+            False,
+            f"当前 .NET SDK {best_sdk_str} 低于 HearthPilot global.json 要求 ({req_str})，需一键升级",
+        )
+    if has_runtime:
+        return True, False, f"仅检测到 .NET Runtime {runtime_ver}（若需编译 FasterStone 需 SDK >= {req_str}）"
+    return False, False, f"已找到 {dotnet_bin}，但缺少 .NET 10 (需 SDK >= {req_str})"
+
+
+def _parse_pilot_required_imports(project_root: Path) -> list[str]:
+    """Map package names in `hearthpilot/requirements.txt` to import module names."""
+    req_file = project_root / "hearthpilot" / "requirements.txt"
+    modules = ["torch", "numpy"]
+    if not req_file.is_file():
+        return modules
+    pkg_to_mod = {
+        "torch": "torch",
+        "numpy": "numpy",
+        "pytest": "pytest",
+        "scipy": "scipy",
+        "scikit-learn": "sklearn",
+        "lightgbm": "lightgbm",
+    }
+    for raw in req_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        pkg = re.split(r"[<>=!~\[\s]", line, maxsplit=1)[0].strip().lower()
+        mod = pkg_to_mod.get(pkg)
+        if mod and mod not in modules:
+            modules.append(mod)
+    return modules
+
+
+def _check_venv_packages(
+    project_root: Path,
+    venv_py: Optional[Path],
+    env: dict[str, str],
+) -> tuple[bool, bool, str, str]:
+    """Check BOTH Operation Layer Python packages AND HearthPilot Python packages."""
+    if venv_py is None or not venv_py.is_file():
+        return (
+            False,
+            False,
+            "尚未创建 .venv 虚拟环境（一键下载将同步操作层 Python 3.12 依赖）",
+            "尚未安装 HearthPilot 推理依赖（torch / numpy 等）",
+        )
+
+    pilot_mods = _parse_pilot_required_imports(project_root)
+    check_code = (
+        "import json, sys\n"
+        "op_missing = []\n"
+        "for m in ['cv2', 'PIL', 'psutil', 'requests', 'skimage']:\n"
+        "    try:\n"
+        "        __import__(m)\n"
+        "    except Exception:\n"
+        "        op_missing.append(m)\n"
+        f"pilot_mods = {pilot_mods!r}\n"
+        "pilot_missing = []\n"
+        "for m in pilot_mods:\n"
+        "    try:\n"
+        "        __import__(m)\n"
+        "    except Exception:\n"
+        "        pilot_missing.append(m)\n"
+        "torch_info = ''\n"
+        "if 'torch' not in pilot_missing:\n"
+        "    import torch, numpy\n"
+        "    dev = 'MPS' if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available() "
+        "else ('CUDA' if torch.cuda.is_available() else 'CPU')\n"
+        "    torch_info = f'PyTorch {torch.__version__} ({dev}) · NumPy {numpy.__version__}'\n"
+        "print(json.dumps({"
+        "'py': sys.version.split()[0], "
+        "'op_missing': op_missing, "
+        "'pilot_missing': pilot_missing, "
+        "'torch_info': torch_info"
+        "}))\n"
+    )
+    try:
+        proc = subprocess.run(
+            [str(venv_py), "-c", check_code],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=env,
+        )
+        if proc.returncode == 0 and (proc.stdout or "").strip():
+            info = json.loads(proc.stdout.strip().splitlines()[-1])
+            op_missing = info.get("op_missing") or []
+            pilot_missing = info.get("pilot_missing") or []
+            op_ok = len(op_missing) == 0
+            pilot_ok = len(pilot_missing) == 0
+            op_detail = (
+                f"Python {info['py']} · 操作层核心包完备 ({venv_py})"
+                if op_ok
+                else f"操作层缺少依赖：{', '.join(op_missing)}"
+            )
+            pilot_detail = (
+                f"{info['torch_info']} (已同步 hearthpilot/requirements.txt)"
+                if pilot_ok
+                else f"HearthPilot 缺少 Python 依赖：{', '.join(pilot_missing)}"
+            )
+            return op_ok, pilot_ok, op_detail, pilot_detail
+        err = ((proc.stderr or proc.stdout or "").strip().splitlines() or ["依赖待安装"])[-1]
+        return False, False, f"虚拟环境异常：{err[:100]}", "HearthPilot Python 依赖待安装"
+    except Exception as exc:
+        return False, False, f"检测 Python 环境异常：{exc}", "HearthPilot Python 依赖待检测"
+
+
+def _compute_sha256(file_path: Path) -> str:
+    h = hashlib.sha256()
+    with file_path.open("rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _default_repo_root() -> Path:
+    here = Path(__file__).resolve().parent
+    if here.name == "scripts" and (here.parent / "pyproject.toml").is_file():
+        return here.parent
+    return here
+
+
+def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
+    root = Path(project_root or _default_repo_root()).resolve()
+    env = _augmented_env()
+
+    uv_bin = find_uv_binary(env)
+    uv_detail = "未安装（一键下载时自动安装 uv）"
+    if uv_bin:
+        try:
+            p = subprocess.run([uv_bin, "--version"], capture_output=True, text=True, timeout=4, env=env)
+            uv_detail = f"{(p.stdout or '').strip() or 'uv'} ({uv_bin})"
+        except Exception:
+            uv_detail = uv_bin
+
+    venv_py = find_venv_python(root)
+    op_py_ok, pilot_py_ok, op_py_detail, pilot_py_detail = _check_venv_packages(root, venv_py, env)
+
+    dotnet_bin = find_dotnet_binary(env)
+    dotnet_rt_ok, dotnet_sdk_ok, dotnet_detail = _check_dotnet10(dotnet_bin, root, env)
+
+    exp_dll = root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    exp_csproj = root / "hearthpilot" / "exp" / "Experiment.csproj"
+    dll_ok = exp_dll.is_file()
+    if dll_ok:
+        dll_detail = f"已编译就绪 ({exp_dll.relative_to(root)})"
+    elif exp_csproj.is_file():
+        dll_detail = "尚未编译（一键下载将还原 NuGet 并编译 FasterStone / Experiment.dll）"
+    else:
+        dll_detail = "未找到 hearthpilot/exp/Experiment.csproj"
+
+    ckpt_dir = root / "hearthpilot" / "checkpoints"
+    ckpts = sorted(ckpt_dir.glob("*.pt")) if ckpt_dir.is_dir() else []
+    ckpt_ok = len(ckpts) > 0
+    ckpt_detail = (
+        f"已就绪：{ckpts[0].name} ({round(ckpts[0].stat().st_size / (1024 * 1024), 1)} MB)"
+        if ckpt_ok
+        else f"未下载（一键配置将自动下载 {DEFAULT_CHECKPOINT_FILENAME} 并校验 SHA-256）"
+    )
+
+    components = [
+        {
+            "key": "uv",
+            "label": "uv 高速包管理器",
+            "label_en": "uv Package Manager",
+            "ready": bool(uv_bin),
+            "optional": bool(op_py_ok and pilot_py_ok),
+            "detail": uv_detail,
+        },
+        {
+            "key": "op_python",
+            "label": "操作层 Python 3.12 环境 (pyproject.toml)",
+            "label_en": "Operation Layer Python 3.12 (.venv)",
+            "ready": op_py_ok,
+            "optional": False,
+            "detail": op_py_detail,
+        },
+        {
+            "key": "pilot_python",
+            "label": "HearthPilot 推理层 Python 依赖 (PyTorch/NumPy)",
+            "label_en": "HearthPilot Python Env (requirements.txt)",
+            "ready": pilot_py_ok,
+            "optional": False,
+            "detail": pilot_py_detail,
+        },
+        {
+            "key": "dotnet",
+            "label": "HearthPilot .NET 10 SDK (>= 10.0.402)",
+            "label_en": "HearthPilot .NET 10 SDK (>= 10.0.402)",
+            "ready": dotnet_rt_ok and (dll_ok or dotnet_sdk_ok),
+            "optional": False,
+            "detail": dotnet_detail,
+        },
+        {
+            "key": "simulator",
+            "label": "FasterStone C# 模拟引擎 (Experiment.dll)",
+            "label_en": "FasterStone C# Simulator (Experiment.dll)",
+            "ready": dll_ok,
+            "optional": False,
+            "detail": dll_detail,
+        },
+        {
+            "key": "checkpoint",
+            "label": "HearthPilot 策略模型权重 (.pt)",
+            "label_en": "HearthPilot Neural Checkpoint (.pt)",
+            "ready": ckpt_ok,
+            "optional": False,
+            "detail": ckpt_detail,
+        },
+    ]
+
+    ready = bool(op_py_ok and pilot_py_ok and dotnet_rt_ok and dll_ok and ckpt_ok)
+    missing_labels = [c["label"] for c in components if not c["ready"] and not c.get("optional")]
+
+    return {
+        "ok": True,
+        "ready": ready,
+        "project_root": str(root),
+        "default_mirror": "tuna",
+        "mirrors": mirror_options(),
+        "components": components,
+        "summary": (
+            "操作层与 HearthPilot 推理层全部运行依赖已就绪，可直接开始挂机"
+            if ready
+            else f"初次使用待配置 {len(missing_labels)} 项依赖：{'、'.join(missing_labels)}"
+        ),
+    }
+
+
+def _stream_command(
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> int:
+    emit(f"$ {' '.join(cmd)}")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.stdout is not None
+    for raw in proc.stdout:
+        line = raw.rstrip("\r\n")
+        if line:
+            emit(line)
+    return proc.wait()
+
+
+def _install_uv_if_missing(
+    *,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> str:
+    existing = find_uv_binary(env)
+    if existing:
+        emit(f"[1/6] 已检测到 uv：{existing}")
+        return existing
+
+    emit(f"[1/6] 正在通过 {mirror_cfg['label']} 安装 uv 包管理器…")
+    sys_py = shutil.which("python3", path=env.get("PATH")) or shutil.which("python", path=env.get("PATH")) or sys.executable
+    if sys_py:
+        rc = _stream_command(
+            [
+                sys_py,
+                "-m",
+                "pip",
+                "install",
+                "--user",
+                "-U",
+                "uv",
+                "-i",
+                mirror_cfg["pypi_index"],
+                "--trusted-host",
+                mirror_cfg["pypi_host"],
+            ],
+            cwd=project_root,
+            env=env,
+            emit=emit,
+        )
+        if rc == 0:
+            try:
+                user_base = subprocess.run(
+                    [sys_py, "-m", "site", "--user-base"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                    env=env,
+                ).stdout.strip()
+                if user_base:
+                    user_bin = Path(user_base) / ("Scripts" if IS_WIN else "bin")
+                    uv_cand = user_bin / ("uv.exe" if IS_WIN else "uv")
+                    if uv_cand.is_file():
+                        return str(uv_cand)
+            except Exception:
+                pass
+            found = find_uv_binary(env)
+            if found:
+                return found
+
+    emit("[1/6] pip 通道未直接产出 uv 可执行文件，正在回退至 Astral 官方安装脚本…")
+    if IS_WIN:
+        rc = _stream_command(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "irm https://astral.sh/uv/install.ps1 | iex",
+            ],
+            cwd=project_root,
+            env=env,
+            emit=emit,
+        )
+    else:
+        rc = _stream_command(
+            ["/bin/sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"],
+            cwd=project_root,
+            env=env,
+            emit=emit,
+        )
+    found = find_uv_binary(_augmented_env())
+    if rc != 0 or not found:
+        raise RuntimeError("自动安装 uv 失败，请检查网络连接或切换镜像源后重试。")
+    return found
+
+
+def _sync_python_environments(
+    *,
+    uv_bin: str,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> None:
+    emit(f"[2/6] 正在通过 {mirror_cfg['label']} 同步操作层 Python 3.12 虚拟环境 (pyproject.toml)…")
+    sync_env = dict(env)
+    sync_env["UV_DEFAULT_INDEX"] = mirror_cfg["pypi_index"]
+    sync_env["PIP_INDEX_URL"] = mirror_cfg["pypi_index"]
+    rc = _stream_command(
+        [
+            uv_bin,
+            "sync",
+            "--python",
+            "3.12",
+            "--default-index",
+            mirror_cfg["pypi_index"],
+        ],
+        cwd=project_root,
+        env=sync_env,
+        emit=emit,
+    )
+    if rc != 0 and mirror_cfg["key"] != "official":
+        emit("[2/6] 当前镜像源部分包拉取异常，正在自动回退至官方 PyPI 源补齐…")
+        fallback_env = dict(env)
+        fallback_env["UV_DEFAULT_INDEX"] = MIRROR_SOURCES["official"]["pypi_index"]
+        rc = _stream_command(
+            [uv_bin, "sync", "--python", "3.12"],
+            cwd=project_root,
+            env=fallback_env,
+            emit=emit,
+        )
+    if rc != 0:
+        raise RuntimeError(f"同步操作层 Python 依赖失败（退出码 {rc}）。")
+
+    # Explicitly install HearthPilot's own requirements.txt into the same .venv!
+    pilot_req = project_root / "hearthpilot" / "requirements.txt"
+    venv_py = find_venv_python(project_root)
+    if pilot_req.is_file() and venv_py is not None:
+        emit(f"[2/6] 正在同步 HearthPilot 推理层 Python 依赖 ({pilot_req.relative_to(project_root)})…")
+        rc_pilot = _stream_command(
+            [
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                str(venv_py),
+                "-r",
+                str(pilot_req),
+                "--default-index",
+                mirror_cfg["pypi_index"],
+            ],
+            cwd=project_root,
+            env=sync_env,
+            emit=emit,
+        )
+        if rc_pilot != 0 and mirror_cfg["key"] != "official":
+            emit("[2/6] 正在回退官方 PyPI 源补齐 HearthPilot Python 依赖…")
+            rc_pilot = _stream_command(
+                [
+                    uv_bin,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(venv_py),
+                    "-r",
+                    str(pilot_req),
+                ],
+                cwd=project_root,
+                env=env,
+                emit=emit,
+            )
+        if rc_pilot != 0:
+            raise RuntimeError(f"安装 hearthpilot/requirements.txt 失败（退出码 {rc_pilot}）。")
+
+
+def _install_dotnet10_if_needed(
+    *,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    env: dict[str, str],
+    need_sdk: bool,
+    emit: Callable[[str], None],
+) -> str:
+    dotnet_bin = find_dotnet_binary(env)
+    has_rt, has_sdk, detail = _check_dotnet10(dotnet_bin, project_root, env)
+    if dotnet_bin and has_rt and (has_sdk or not need_sdk):
+        emit(f"[3/6] 已检测到 HearthPilot 所需的 .NET 10 环境：{detail}")
+        return dotnet_bin
+
+    req_sdk = _read_required_dotnet_sdk(project_root)
+    emit(
+        f"[3/6] 正在为 HearthPilot 自动下载安装 .NET 10 SDK (>= {req_sdk[0]}.{req_sdk[1]}.{req_sdk[2]}) 至 ~/.dotnet…"
+    )
+    install_dir = Path.home() / ".dotnet"
+    install_dir.mkdir(parents=True, exist_ok=True)
+    opener = urllib.request.build_opener()
+
+    if IS_WIN:
+        script_urls = [
+            "https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.ps1",
+            "https://dot.net/v1/dotnet-install.ps1",
+        ]
+        script_path = Path(tempfile.gettempdir()) / "hshelm-dotnet-install.ps1"
+        downloaded = False
+        for url in script_urls:
+            try:
+                with opener.open(url, timeout=25) as resp:
+                    script_path.write_bytes(resp.read())
+                downloaded = True
+                break
+            except Exception as exc:
+                emit(f"  尝试下载安装脚本 {url} 失败：{exc}")
+        if not downloaded:
+            raise RuntimeError("下载 dotnet-install.ps1 失败，请检查网络连接。")
+
+        installed = False
+        for feed in mirror_cfg["dotnet_feeds"]:
+            rc = _stream_command(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(script_path),
+                    "-Channel",
+                    "10.0",
+                    "-Quality",
+                    "GA",
+                    "-InstallDir",
+                    str(install_dir),
+                    "-AzureFeed",
+                    feed,
+                ],
+                cwd=project_root,
+                env=env,
+                emit=emit,
+            )
+            if rc == 0:
+                installed = True
+                break
+    else:
+        script_urls = [
+            "https://builds.dotnet.microsoft.com/dotnet/scripts/v1/dotnet-install.sh",
+            "https://dot.net/v1/dotnet-install.sh",
+        ]
+        script_path = Path(tempfile.gettempdir()) / "hshelm-dotnet-install.sh"
+        downloaded = False
+        for url in script_urls:
+            try:
+                with opener.open(url, timeout=25) as resp:
+                    script_path.write_bytes(resp.read())
+                os.chmod(script_path, 0o755)
+                downloaded = True
+                break
+            except Exception as exc:
+                emit(f"  尝试下载安装脚本 {url} 失败：{exc}")
+        if not downloaded:
+            raise RuntimeError("下载 dotnet-install.sh 失败，请检查网络连接。")
+
+        installed = False
+        for feed in mirror_cfg["dotnet_feeds"]:
+            rc = _stream_command(
+                [
+                    "/bin/bash",
+                    str(script_path),
+                    "--channel",
+                    "10.0",
+                    "--quality",
+                    "GA",
+                    "--install-dir",
+                    str(install_dir),
+                    "--azure-feed",
+                    feed,
+                ],
+                cwd=project_root,
+                env=env,
+                emit=emit,
+            )
+            if rc == 0:
+                installed = True
+                break
+
+    fresh_bin = str(install_dir / ("dotnet.exe" if IS_WIN else "dotnet"))
+    if not Path(fresh_bin).is_file():
+        fresh_bin = find_dotnet_binary(_augmented_env()) or ""
+    if not installed or not fresh_bin:
+        raise RuntimeError("自动安装 .NET 10.0 SDK 失败，请检查网络后重试。")
+    return fresh_bin
+
+
+def _build_and_verify_simulator(
+    *,
+    dotnet_bin: str,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    force_rebuild: bool,
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> None:
+    exp_dll = project_root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    exp_csproj = project_root / "hearthpilot" / "exp" / "Experiment.csproj"
+    if not exp_csproj.is_file():
+        raise RuntimeError(f"未找到 HearthPilot C# 工程：{exp_csproj}")
+
+    if not exp_dll.is_file() or force_rebuild:
+        emit(f"[4/6] 正在还原 HearthPilot / FasterStone NuGet 依赖（镜像策略：{mirror_cfg['key']}）…")
+        restored = False
+        for nuget_src in mirror_cfg["nuget_sources"]:
+            rc_res = _stream_command(
+                [dotnet_bin, "restore", str(exp_csproj), "--source", nuget_src],
+                cwd=project_root / "hearthpilot",
+                env=env,
+                emit=emit,
+            )
+            if rc_res == 0:
+                restored = True
+                break
+            emit(f"  NuGet 源 {nuget_src} 还原未通过，正在尝试备用 NuGet 源…")
+        if not restored:
+            _stream_command(
+                [dotnet_bin, "restore", str(exp_csproj)],
+                cwd=project_root / "hearthpilot",
+                env=env,
+                emit=emit,
+            )
+
+        emit("[4/6] 正在编译 HearthPilot FasterStone 离线模拟引擎 (Experiment.csproj -c Release)…")
+        rc = _stream_command(
+            [dotnet_bin, "build", str(exp_csproj), "-c", "Release", "--no-restore"],
+            cwd=project_root / "hearthpilot",
+            env=env,
+            emit=emit,
+        )
+        if rc != 0:
+            rc = _stream_command(
+                [dotnet_bin, "build", str(exp_csproj), "-c", "Release"],
+                cwd=project_root / "hearthpilot",
+                env=env,
+                emit=emit,
+            )
+        if rc != 0 or not exp_dll.is_file():
+            raise RuntimeError(f"编译 Experiment.dll 失败（退出码 {rc}）。")
+    else:
+        emit(f"[4/6] FasterStone 模拟引擎已存在：{exp_dll.relative_to(project_root)}")
+
+    emit("[4/6] 正在执行 HearthPilot 模拟器离线冒烟自检 (advisor-live-smoke)…")
+    rc_smoke = _stream_command(
+        [dotnet_bin, str(exp_dll), "advisor-live-smoke"],
+        cwd=project_root / "hearthpilot",
+        env=env,
+        emit=emit,
+    )
+    if rc_smoke != 0:
+        raise RuntimeError(f"FasterStone 模拟器冒烟测试 (advisor-live-smoke) 未通过（退出码 {rc_smoke}）。")
+
+
+def _download_checkpoint_if_missing(
+    *,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    emit: Callable[[str], None],
+) -> Path:
+    ckpt_dir = project_root / "hearthpilot" / "checkpoints"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    existing = sorted(ckpt_dir.glob("*.pt"))
+    target_ckpt = ckpt_dir / DEFAULT_CHECKPOINT_FILENAME
+
+    if target_ckpt.is_file():
+        digest = _compute_sha256(target_ckpt)
+        if digest.lower() == DEFAULT_CHECKPOINT_SHA256.lower():
+            emit(f"[5/6] HearthPilot 模型权重已就绪且 SHA-256 校验通过：{target_ckpt.name}")
+            return target_ckpt
+        emit(f"[5/6] 检测到本地 {target_ckpt.name} SHA-256 不匹配，准备重新下载…")
+    elif existing:
+        emit(f"[5/6] 已检测到自定义 HearthPilot 模型权重：{existing[0].name}")
+        return existing[0]
+
+    emit(f"[5/6] 正在下载 HearthPilot 官方策略估值模型权重 {DEFAULT_CHECKPOINT_FILENAME} (约 52 MB)…")
+    tmp_path = ckpt_dir / f".{DEFAULT_CHECKPOINT_FILENAME}.downloading"
+
+    last_err = ""
+    for url in mirror_cfg["checkpoint_urls"]:
+        try:
+            emit(f"  尝试下载源：{url}")
+            req = urllib.request.Request(url, headers={"User-Agent": "HearthStoneHelm-Bootstrap/1.2"})
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                total = int(resp.headers.get("Content-Length") or 0)
+                downloaded = 0
+                next_report_pct = 10
+                hasher = hashlib.sha256()
+                with tmp_path.open("wb") as out_f:
+                    while True:
+                        chunk = resp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        hasher.update(chunk)
+                        downloaded += len(chunk)
+                        if total > 0:
+                            pct = int(downloaded * 100 / total)
+                            if pct >= next_report_pct:
+                                emit(
+                                    f"  下载进度：{pct}% ({round(downloaded / (1024 * 1024), 1)} / "
+                                    f"{round(total / (1024 * 1024), 1)} MB)"
+                                )
+                                next_report_pct = ((pct // 10) + 1) * 10
+                digest = hasher.hexdigest()
+                if digest.lower() != DEFAULT_CHECKPOINT_SHA256.lower():
+                    raise RuntimeError(
+                        f"下载文件 SHA-256 校验失败（期望 {DEFAULT_CHECKPOINT_SHA256[:12]}…，实际 {digest[:12]}…）"
+                    )
+                tmp_path.replace(target_ckpt)
+                sums_file = ckpt_dir / "SHA256SUMS.txt"
+                if not sums_file.is_file():
+                    sums_file.write_text(
+                        f"{DEFAULT_CHECKPOINT_SHA256}  {DEFAULT_CHECKPOINT_FILENAME}\n",
+                        encoding="utf-8",
+                    )
+                emit(f"[5/6] 模型权重下载完成并通过 SHA-256 完整性校验：{target_ckpt.name}")
+                return target_ckpt
+        except Exception as exc:
+            last_err = str(exc)
+            emit(f"  当前下载源未成功：{last_err}")
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except Exception:
+                pass
+
+    raise RuntimeError(f"自动下载 HearthPilot 模型权重失败：{last_err}")
+
+
+def _provision_hearthstone_log_config(
+    *,
+    project_root: Path,
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> None:
+    venv_py = find_venv_python(project_root)
+    hs_cfg_py = project_root / "hearthpilot" / "client" / "hs_config.py"
+    if not venv_py or not hs_cfg_py.is_file():
+        return
+    emit("[6/6] 正在通过 HearthPilot 自动校准《炉石传说》log.config 与 client.config（解除 10MB 日志上限）…")
+    code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(hs_cfg_py.parent)!r}); "
+        "import hs_config; "
+        "lp, lc = hs_config.ensure_log_config(); "
+        "cp, cc = hs_config.ensure_client_config(size_limit=-1); "
+        "print(f'log.config: {lp} (updated={lc}) | client.config: {cp} (updated={cc})')"
+    )
+    _stream_command([str(venv_py), "-c", code], cwd=project_root, env=env, emit=emit)
+
+
+def run_bootstrap_install(
+    *,
+    project_root: Optional[Path] = None,
+    mirror: str = "tuna",
+    force_sync: bool = False,
+    force_rebuild_dotnet: bool = False,
+    emit: Optional[Callable[[str], None]] = None,
+) -> dict[str, Any]:
+    root = Path(project_root or _default_repo_root()).resolve()
+    mirror_key = normalize_mirror(mirror)
+    mirror_cfg = MIRROR_SOURCES[mirror_key]
+    log_fn = emit or (lambda msg: print(msg, flush=True))
+
+    log_fn(f"=== 开始配置 HearthStoneHelm + HearthPilot 全套运行环境（镜像源：{mirror_cfg['label']}）===")
+    env = _augmented_env()
+
+    uv_bin = _install_uv_if_missing(
+        project_root=root,
+        mirror_cfg=mirror_cfg,
+        env=env,
+        emit=log_fn,
+    )
+    env = _augmented_env()
+
+    venv_py = find_venv_python(root)
+    op_ok, pilot_ok, op_detail, pilot_detail = _check_venv_packages(root, venv_py, env)
+    if not op_ok or not pilot_ok or force_sync:
+        _sync_python_environments(
+            uv_bin=uv_bin,
+            project_root=root,
+            mirror_cfg=mirror_cfg,
+            env=env,
+            emit=log_fn,
+        )
+    else:
+        log_fn(f"[2/6] 操作层与 HearthPilot Python 环境已就绪：{op_detail} | {pilot_detail}")
+
+    exp_dll = root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    need_sdk = force_rebuild_dotnet or (not exp_dll.is_file())
+    dotnet_bin = _install_dotnet10_if_needed(
+        project_root=root,
+        mirror_cfg=mirror_cfg,
+        env=env,
+        need_sdk=need_sdk,
+        emit=log_fn,
+    )
+    env = _augmented_env()
+
+    _build_and_verify_simulator(
+        dotnet_bin=dotnet_bin,
+        project_root=root,
+        mirror_cfg=mirror_cfg,
+        force_rebuild=force_rebuild_dotnet,
+        env=env,
+        emit=log_fn,
+    )
+
+    _download_checkpoint_if_missing(
+        project_root=root,
+        mirror_cfg=mirror_cfg,
+        emit=log_fn,
+    )
+
+    _provision_hearthstone_log_config(
+        project_root=root,
+        env=env,
+        emit=log_fn,
+    )
+
+    final_status = probe_environment(root)
+    if final_status["ready"]:
+        log_fn("=== 操作层与 HearthPilot 推理层全部配置完成，HearthStoneHelm 已就绪！===")
+    else:
+        log_fn(f"=== 环境配置结束，当前状态：{final_status['summary']} ===")
+    return final_status
+
+
+class EnvInstallManager:
+    """Thread-safe background installer for `web_ui.py` HTTP polling."""
+
+    def __init__(self, project_root: Path) -> None:
+        self._root = project_root
+        self._lock = threading.Lock()
+        self._running = False
+        self._mirror = "tuna"
+        self._logs: list[str] = []
+        self._last_error: Optional[str] = None
+        self._started_at: Optional[float] = None
+        self._finished_at: Optional[float] = None
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            task = {
+                "running": self._running,
+                "mirror": self._mirror,
+                "logs": list(self._logs[-300:]),
+                "last_error": self._last_error,
+                "started_at": self._started_at,
+                "finished_at": self._finished_at,
+            }
+        env = probe_environment(self._root)
+        env["installer"] = task
+        return env
+
+    def start(
+        self,
+        *,
+        mirror: str = "tuna",
+        force_sync: bool = True,
+        force_rebuild_dotnet: bool = False,
+        log_callback: Optional[Callable[[str], None]] = None,
+    ) -> tuple[bool, str]:
+        m_key = normalize_mirror(mirror)
+        with self._lock:
+            if self._running:
+                return False, "环境安装任务正在运行中，请等待当前进度完成"
+            self._running = True
+            self._mirror = m_key
+            self._logs = []
+            self._last_error = None
+            self._started_at = time.time()
+            self._finished_at = None
+
+        def _emit(line: str) -> None:
+            stamp = time.strftime("%H:%M:%S")
+            entry = f"[{stamp}] {line}"
+            with self._lock:
+                self._logs.append(entry)
+                if len(self._logs) > 600:
+                    self._logs = self._logs[-600:]
+            if log_callback:
+                try:
+                    log_callback(line)
+                except Exception:
+                    pass
+
+        def _worker() -> None:
+            try:
+                run_bootstrap_install(
+                    project_root=self._root,
+                    mirror=m_key,
+                    force_sync=force_sync,
+                    force_rebuild_dotnet=force_rebuild_dotnet,
+                    emit=_emit,
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+                _emit(f"[ERROR] {err_msg}")
+                with self._lock:
+                    self._last_error = err_msg
+            finally:
+                with self._lock:
+                    self._running = False
+                    self._finished_at = time.time()
+
+        threading.Thread(target=_worker, name="hs-env-bootstrap", daemon=True).start()
+        return True, f"已启动操作层 + HearthPilot 一键环境下载与配置（镜像源：{MIRROR_SOURCES[m_key]['label']}）"
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="HearthStoneHelm + HearthPilot Environment Bootstrapper")
+    parser.add_argument("--probe-json", action="store_true", help="Output environment status as JSON")
+    parser.add_argument(
+        "--mirror",
+        default="tuna",
+        choices=list(MIRROR_SOURCES.keys()),
+        help="Package mirror source: tuna | ustc | official",
+    )
+    parser.add_argument("--force-sync", action="store_true", help="Force re-run uv sync & hearthpilot requirements")
+    parser.add_argument("--force-rebuild", action="store_true", help="Force dotnet build Experiment.csproj")
+    parser.add_argument("--project-root", default="", help="Explicit project root directory")
+    args = parser.parse_args(argv)
+
+    root = Path(args.project_root).resolve() if args.project_root else _default_repo_root()
+    if args.probe_json:
+        print(json.dumps(probe_environment(root), ensure_ascii=False))
+        return 0
+
+    try:
+        st = run_bootstrap_install(
+            project_root=root,
+            mirror=args.mirror,
+            force_sync=args.force_sync,
+            force_rebuild_dotnet=args.force_rebuild,
+        )
+        return 0 if st.get("ready") else 1
+    except Exception as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

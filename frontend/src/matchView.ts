@@ -1,0 +1,115 @@
+import type { LogEntry, StatusSnapshot } from './types';
+
+export interface Operation {
+  time: string;
+  action: string;
+  result: '执行中' | '待确认' | '成功' | '未确认' | '失败' | '已跳过';
+}
+
+function textOf(entry: LogEntry) {
+  return (entry.clean || entry.msg || entry.text || '').trim();
+}
+
+function timeOf(entry: LogEntry) {
+  return entry.t || entry.time || entry.ts || '';
+}
+
+export function parseLatestStrategy(logs: LogEntry[]) {
+  const plan = {
+    turn: null as number | null,
+    winProb: null as number | null,
+    lethal: false,
+    steps: [] as string[],
+    mulliganSummary: '',
+    timestamp: '',
+  };
+  for (let i = logs.length - 1; i >= 0; i--) {
+    const line = textOf(logs[i]);
+    if (/The last game last for|自动化结束|正在匹配对手|等待对手操作|对手回合开始/.test(line)) break;
+    if (/\[(策略换牌|换牌推荐)\]/.test(line)) {
+      plan.mulliganSummary = line.replace(/^.*\[(策略换牌|换牌推荐)\]\s*/, '');
+      break;
+    }
+    if (!line.includes('[策略推荐]')) continue;
+    const turn = line.match(/(?:\]\s*T|回合\s*)(\d+)/);
+    const prob = line.match(/胜率\s*([\d.]+)%/);
+    plan.turn = turn ? Number(turn[1]) : null;
+    plan.winProb = prob ? Number(prob[1]) : null;
+    plan.timestamp = timeOf(logs[i]);
+    plan.lethal = line.includes('斩杀');
+    const content = line.replace(/^.*?\[策略推荐\]\s*(?:T\d+\s*)?/, '');
+    const body = content.replace(/^[^：:]+[：:]\s*/, '').trim();
+    if (content.startsWith('换牌决策')) {
+      plan.mulliganSummary = body;
+      break;
+    }
+    const route = body.split(/\s*[|｜]\s*(?:当前执行|当前推荐|备选)/)[0];
+    // A target arrow belongs to its action. Only a numbered arrow starts another step.
+    plan.steps = route.split(/\s*(?:→|->)\s*(?=\d+\.\s)/)
+      .map(step => step.replace(/^\d+\.\s*/, '').trim()).filter(Boolean);
+    break;
+  }
+  return plan;
+}
+
+function operationRows(logs: LogEntry[]) {
+  const rows: Operation[] = [];
+  for (const entry of logs) {
+    const line = textOf(entry);
+    const start = line.match(/\[执行\]\s*(.+)/);
+    const last = rows.at(-1);
+    const pending = last && (last.result === '执行中' || last.result === '待确认');
+    if (start) {
+      if (pending) last.result = '未确认';
+      const retry = last?.result === '未确认' && last.action.replace(/^重试 · /, '') === start[1];
+      rows.push({ time: timeOf(entry), action: (retry ? '重试 · ' : '') + start[1], result: '执行中' });
+    } else if (pending) {
+      if (line.includes('[操作确认]')) last.result = '成功';
+      else if (line.includes('[操作失败]')) last.result = '失败';
+      else if (line.includes('拉黑跳过')) last.result = '已跳过';
+      else if (line.includes('未确认')) last.result = '未确认';
+      else if (line.includes('执行结果：')) last.result = '待确认';
+    }
+  }
+  return rows.slice(-5);
+}
+
+export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
+  const match = status?.match;
+  if (!status?.in_game || !match || (!status.running && !status.advising)) return null;
+  const current = logs.filter(entry => entry.match_id === match.id);
+  const automatic = Boolean(status.running && !status.advising);
+  const opponent = !match.mulligan && match.our_turn === false;
+  let plan = parseLatestStrategy(current);
+  if (!automatic && plan.timestamp && !match.recommendation) plan = parseLatestStrategy([]);
+  if (!automatic && match.recommendation) {
+    plan = parseLatestStrategy([{ level: 'INFO', t: plan.timestamp, msg: match.recommendation }]);
+  }
+  if (opponent || (match.turn && plan.turn && plan.turn !== match.turn)) plan = parseLatestStrategy([]);
+  const events: { time: string; text: string }[] = [];
+  for (const entry of current) {
+    const line = textOf(entry);
+    if (/\[执行\]|\[操作确认\]|\[操作失败\]|执行结果：|未确认/.test(line)) continue;
+    let text = '';
+    if (/发现\/技能选择/.test(line)) text = '触发发现或技能选择';
+    else if (/等待对手操作|对手回合开始/.test(line)) text = '对手回合开始';
+    else if (/轮到己方操作|我方回合开始|我方出牌阶段/.test(line)) text = '我方回合开始';
+    else if (/换牌决策|起手换牌|策略换牌/.test(line)) text = '起手换牌';
+    else if (/抽到 \d+ 张牌/.test(line)) text = line.split('，')[0];
+    else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) text = line;
+    if (text && events.at(-1)?.text !== text) events.push({ time: timeOf(entry), text });
+  }
+  return {
+    id: match.id,
+    automatic,
+    deck: status.strategy.key.replace(/^hearthpilot:/, ''),
+    turn: match.turn || plan.turn,
+    phase: match.mulligan ? '起手换牌' : opponent ? '对手回合' : '我方回合',
+    plan,
+    operations: automatic ? operationRows(current) : [],
+    events: events.slice(automatic ? -2 : -3),
+    window: match.window,
+  };
+}
+
+export type OverlayData = NonNullable<ReturnType<typeof matchView>> & { dark: boolean };
