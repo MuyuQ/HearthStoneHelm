@@ -185,23 +185,32 @@ function ensureSeededRuntimeWorkspace(seedDir) {
   const seedStat = (() => {
     try {
       const st = fs.statSync(path.join(seedDir, 'arriver', 'web_ui.py'));
-      return `${currentVersion}:${Math.trunc(st.mtimeMs)}`;
+      const feIndex = path.join(seedDir, 'frontend', 'dist', 'index.html');
+      const feMtime = fs.existsSync(feIndex) ? Math.trunc(fs.statSync(feIndex).mtimeMs) : 0;
+      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}`;
     } catch {
       return currentVersion;
     }
   })();
 
   const existingMeta = readJsonSafe(markerPath);
+  const seedHasFrontend = fs.existsSync(path.join(seedDir, 'frontend', 'dist', 'index.html'));
+  const targetHasFrontend = fs.existsSync(path.join(targetDir, 'frontend', 'dist', 'index.html'));
   if (
     existingMeta &&
     existingMeta.seedStamp === seedStat &&
-    isValidProjectRoot(targetDir)
+    isValidProjectRoot(targetDir) &&
+    (!seedHasFrontend || targetHasFrontend)
   ) {
     return targetDir;
   }
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
+    // Clear stale hashed Vite frontend bundle before copying fresh frontend/dist
+    if (seedHasFrontend) {
+      fs.rmSync(path.join(targetDir, 'frontend', 'dist'), { recursive: true, force: true });
+    }
     // Copy pristine source files from read-only app bundle into writable userData workspace
     // without clobbering user .venv, checkpoints/*.pt, ui_config.json, logs, or compiled bins.
     const preserveNames = new Set([
@@ -743,11 +752,24 @@ async function ensureBackendRunning(projectRoot) {
   // pipe blocks every print() inside write(1) permanently and freezes the FSM thread.
   // web_ui.py already writes structured logs to disk + /api/logs, so ignore stdout
   // and keep only stderr piped (and actively drained) for crash diagnostics.
+  const bundledFrontendDist = (() => {
+    const candidates = [
+      path.join(projectRoot, 'frontend', 'dist'),
+      process.resourcesPath ? path.join(process.resourcesPath, 'backend', 'frontend', 'dist') : '',
+      path.join(projectRoot, 'desktop', 'web-dist'),
+    ];
+    for (const c of candidates) {
+      if (c && fs.existsSync(path.join(c, 'index.html'))) return c;
+    }
+    return '';
+  })();
+
   backendProc = spawn(cmd, args, {
     cwd: projectRoot,
     env: {
       ...buildBackendEnv(),
       HEARTHSTONEHELM_NO_STDOUT_ECHO: '1',
+      ...(bundledFrontendDist ? { HEARTHSTONEHELM_FRONTEND_DIST: bundledFrontendDist } : {}),
     },
     windowsHide: true,
     detached: !IS_WIN,

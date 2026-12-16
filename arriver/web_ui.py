@@ -238,7 +238,15 @@ def _record_battle(level: str, msg: str) -> None:
 
 REPO_ROOT = ROOT.parent if (ROOT.parent / "frontend").is_dir() else ROOT
 WEB_DIR = ROOT / "web"
-FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
+_ENV_FRONTEND_DIST = os.environ.get("HEARTHSTONEHELM_FRONTEND_DIST", "").strip()
+if _ENV_FRONTEND_DIST and (Path(_ENV_FRONTEND_DIST) / "index.html").is_file():
+    FRONTEND_DIST_DIR = Path(_ENV_FRONTEND_DIST)
+elif (REPO_ROOT / "frontend" / "dist" / "index.html").is_file():
+    FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
+elif (REPO_ROOT / "desktop" / "web-dist" / "index.html").is_file():
+    FRONTEND_DIST_DIR = REPO_ROOT / "desktop" / "web-dist"
+else:
+    FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
 CONFIG_PATH = ROOT / "ui_config.json"
 # CLI / agent 用来定位控制台的端口文件：监听端口被占用时会自动顺延
 # （8765→8785），写下来比让调用方猜端口/扫端口可靠（消费方见 hsctl.py）。

@@ -1,6 +1,6 @@
 {
   "name": "hearthstonehelm-desktop",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "炉石星舵 · HearthStoneHelm — Cross-Platform macOS & Windows Hearthstone Autonomous Pilot (Electron + Ant Design 5 + HearthPilot)",
   "main": "main.cjs",
   "author": "HearthStoneHelm",
@@ -79,6 +79,13 @@
           "!**/__pycache__/**/*",
           "!**/*.py[cod]",
           "!**/.DS_Store"
+        ]
+      },
+      {
+        "from": "web-dist",
+        "to": "backend/frontend/dist",
+        "filter": [
+          "**/*"
         ]
       },
       {
