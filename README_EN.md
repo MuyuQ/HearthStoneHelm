@@ -19,6 +19,17 @@
 
 ---
 
+> [!CAUTION]
+> **Disclaimer (Important — Please Read First)**
+>
+> **This project is strictly for personal educational study, offline game-AI (neural search / reinforcement learning) research, and desktop engineering exchange. Commercial use, boosting/monetization, or any usage violating Blizzard Entertainment's End User License Agreement (EULA) or *Hearthstone* Terms of Service is strictly prohibited.**
+>
+> - This software relies solely on public log parsing and standard OS desktop automation; it does not read, inject, or modify game memory or network packets.
+> - Using any third-party automation tool in live online matches may violate game policies and result in account restrictions or permanent suspension. **You assume full and sole responsibility for all risks and consequences.** The authors and contributors bear no liability for any direct or indirect damages.
+> - If you do not agree with these terms, please stop downloading, building, or using this project immediately and delete all local copies.
+
+---
+
 ## Overview
 
 **HearthStoneHelm** is a modern desktop application that combines an **offline neural search & rule simulation engine (`HearthPilot`)** with a **battle-hardened finite-state execution engine (`HSLegendArriver`, natively ported and refactored)** while keeping the **strategy and operation layers strictly decoupled**. Engineered for **Apple Silicon (M-Series) macOS**, it has **already climbed to Standard Legend rank autonomously in live ladder matches** (with extensive Legend-tier verification across Old Gods, Assemble, Discover, and Rewind decks). A clean OS abstraction layer is reserved so **Windows support will land in an upcoming release**.

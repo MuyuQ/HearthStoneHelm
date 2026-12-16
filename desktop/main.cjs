@@ -1287,6 +1287,80 @@ ipcMain.handle('hs:relaunch-app', async () => {
   return { ok: true };
 });
 
+let forceResetPromise = null;
+
+ipcMain.handle('hs:force-stop-backend', async () => {
+  if (forceResetPromise) return forceResetPromise;
+  forceResetPromise = (async () => {
+    const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
+    const targetPid =
+      (activeBackendInfo && activeBackendInfo.groupPid) ||
+      (backendProc && backendProc.pid) ||
+      (activeBackendInfo && activeBackendInfo.pid) ||
+      0;
+    const isGroup = Boolean(
+      (activeBackendInfo && activeBackendInfo.isProcessGroup) ||
+      (!IS_WIN && backendProc && backendProc.pid)
+    );
+    const prevUrl = activeBackendInfo?.url || '';
+
+    // 1) Best-effort graceful stop signal with tight 400ms timeout
+    if (prevUrl) {
+      await Promise.race([
+        httpPostJson(`${prevUrl}/api/cancel`, { source: 'force_stop' }, 350),
+        new Promise((r) => setTimeout(r, 400)),
+      ]).catch(() => {});
+    }
+
+    // 2) Force-kill the entire backend process tree (web_ui + bridge + .NET worker)
+    if (targetPid > 1) {
+      forceKillProcessTree(targetPid, isGroup);
+      await new Promise((r) => setTimeout(r, 450));
+      hardKillIfStillAlive(targetPid, isGroup);
+      if (activeBackendInfo?.pid && activeBackendInfo.pid !== targetPid) {
+        hardKillIfStillAlive(activeBackendInfo.pid, false);
+      }
+    }
+
+    backendProc = null;
+    backendManaged = false;
+    activeBackendInfo = null;
+
+    // Clear stale port file so ensureBackendRunning never adopts a dead PID
+    if (root) {
+      try {
+        const portFile = resolvePortFilePath(root);
+        if (fs.existsSync(portFile)) fs.unlinkSync(portFile);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!root) {
+      return { ok: false, error: '未找到项目根目录，无法重启引擎' };
+    }
+
+    try {
+      const info = await ensureBackendRunning(root);
+      if (mainWindow && !mainWindow.isDestroyed() && info?.url) {
+        const cur = mainWindow.webContents.getURL() || '';
+        if (!cur.startsWith(info.url)) {
+          await mainWindow.loadURL(info.url);
+        }
+      }
+      return { ok: true, restarted: true, url: info?.url || '' };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  })().finally(() => {
+    forceResetPromise = null;
+  });
+  return forceResetPromise;
+});
+
 ipcMain.handle('hs:enter-cockpit', async () => {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));

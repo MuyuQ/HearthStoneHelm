@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
     return () => ipcRenderer.removeListener('hs:match-data', handler);
   },
   overlayLayout: (height, stopRect) => ipcRenderer.send('hs:match-layout', height, stopRect),
+  forceStopBackend: () => ipcRenderer.invoke('hs:force-stop-backend'),
 } : {
   isElectron: true,
   updateOverlay: (data) => ipcRenderer.send('hs:match-update', data),
@@ -34,6 +35,7 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   checkMacPermissions: () => ipcRenderer.invoke('hs:check-mac-permissions'),
   requestMacPermission: (kind) => ipcRenderer.invoke('hs:request-mac-permission', String(kind || 'all')),
   relaunchApp: () => ipcRenderer.invoke('hs:relaunch-app'),
+  forceStopBackend: () => ipcRenderer.invoke('hs:force-stop-backend'),
   onEnvLog: (callback) => {
     const handler = (_event, line) => callback(line);
     ipcRenderer.on('hs:env-log', handler);

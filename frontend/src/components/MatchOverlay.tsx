@@ -3,7 +3,7 @@ import { Button, ConfigProvider, theme } from 'antd';
 import {
   Check, CircleNotch, FileText, Sparkle, Stop, TerminalWindow, Warning,
 } from '@phosphor-icons/react';
-import { api } from '../api';
+import { forceStopAutomation } from '../api';
 import type { Operation, OverlayData } from '../matchView';
 import './matchOverlay.css';
 
@@ -51,60 +51,65 @@ function MatchPanel({ data }: { data: OverlayData }) {
     setStopping(true);
     setError('');
     try {
-      const result = await api.stop('now');
+      const result = await forceStopAutomation({
+        onEscalate: () => setError('引擎阻塞，正在强制重置…'),
+      });
       if (!result.ok) throw new Error(result.error || '停止失败，请重试');
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : '停止失败，请重试');
       setStopping(false);
     }
   }
 
+  const compactTime = (t: string) => (t && t.length >= 8 ? t.slice(3, 8) : t);
+
   return (
     <ConfigProvider theme={{ algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm }}>
       <aside className="match-hud" ref={panel}>
         <header>
-          <img src="./logo.png" width="24" height="24" alt="" />
+          <img src="./logo.png" width="18" height="18" alt="" />
           <strong>炉石星舵</strong>
-          <span className="hud-live">{automatic ? '自动挂机中' : '只读推荐'}</span>
+          <span className="hud-live">{automatic ? '挂机' : '只读'}</span>
           {automatic && (
-            <Button danger size="small" loading={stopping} icon={<Stop size={12} weight="fill" />}
+            <Button danger size="small" loading={stopping} icon={<Stop size={11} weight="fill" />}
               onClick={stop}>
-              {stopping ? '停止中' : '停止挂机'}
+              {stopping ? '停止中' : '停止'}
             </Button>
           )}
         </header>
         {error && <div role="alert">{error}</div>}
         <div className="hud-meta">
-          <span>{deck}</span>{turn ? <span>·　T{turn}</span> : null}
+          <span>{deck}</span>{turn ? <span>·T{turn}</span> : null}
           <span>{phase}</span>
         </div>
         <section>
           <h2>
-            <Sparkle weight="fill" size={16} />当前推荐
-            <small>预估胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>
+            <Sparkle weight="fill" size={14} />推荐
+            <small>胜率 <b>{plan.winProb == null ? '—' : plan.winProb.toFixed(1) + '%'}</b></small>
           </h2>
           <div className="hud-advice">
             <strong className={isLongAdvice ? 'long' : ''}>
               {adviceLines.join('\n')}
             </strong>
-            {next.length > 0 && <div className="hud-next"><span>接着</span>{next.slice(0, 3).join(' → ')}</div>}
+            {next.length > 0 && <div className="hud-next"><span>后续</span>{next.slice(0, 3).join(' → ')}</div>}
           </div>
         </section>
         {automatic && (
           <section>
-            <h2><TerminalWindow size={16} />操作日志</h2>
+            <h2><TerminalWindow size={14} />操作日志</h2>
             {operations.map(({ time, action, result }, index) => (
               <div key={index} className="hud-row" data-active={result === '执行中'}>
-                <time>{time}</time><span>{action}</span><Result value={result} />
+                <time>{compactTime(time)}</time><span>{action}</span><Result value={result} />
               </div>
             ))}
-            {!operations.length && <div className="hud-empty">等待本局首次操作</div>}
+            {!operations.length && <div className="hud-empty">等待首次操作</div>}
           </section>
         )}
         <section>
-          <h2><FileText size={16} />对局日志</h2>
+          <h2><FileText size={14} />对局日志</h2>
           {events.map(({ time, text }, index) => (
-            <div key={index} className="hud-row"><time>{time}</time><span>{text}</span></div>
+            <div key={index} className="hud-row"><time>{compactTime(time)}</time><span>{text}</span></div>
           ))}
           {!events.length && <div className="hud-empty">等待对局事件</div>}
         </section>

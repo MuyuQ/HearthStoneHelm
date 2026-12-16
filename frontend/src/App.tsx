@@ -22,7 +22,7 @@ import {
   ShieldWarning,
   Sun,
 } from '@phosphor-icons/react';
-import { api, detectHostPlatform } from './api';
+import { api, detectHostPlatform, forceStopAutomation } from './api';
 import { matchView } from './matchView';
 import type {
   HearthPilotEndpointInfo,
@@ -152,7 +152,12 @@ function InnerShell({
 
   const handleEmergencyCancel = useCallback(async () => {
     try {
-      const res = await api.cancelAll();
+      const res = await forceStopAutomation({
+        includeCancel: true,
+        onEscalate: () => {
+          message.warning('检测到引擎卡死，正在强制终止并重启后台服务…');
+        },
+      });
       if (res.ok) {
         message.warning(res.message || '已触发全局急停，所有挂机与队列任务已中止');
         await fetchStatus();

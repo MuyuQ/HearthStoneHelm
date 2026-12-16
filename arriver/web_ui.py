@@ -2874,6 +2874,16 @@ def api_stop(body: dict):
     if not keep_schedule:
         _persist_schedule(None, None)
     try:
+        import click as _click_mod
+        _click_mod.request_cancel()
+    except Exception:
+        pass
+    try:
+        import battle_entry as _be_mod
+        _be_mod.request_cancel()
+    except Exception:
+        pass
+    try:
         fsm.request_immediate_stop()
     except Exception as exc:
         return {"ok": False, "error": f"发送停止指令失败：{exc}"}

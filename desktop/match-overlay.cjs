@@ -59,14 +59,18 @@ function bindMatchOverlay(main, getBackendUrl) {
     const game = latest?.window;
     if (!game || !height || !ready || !panel || panel.isDestroyed()) return;
     const rect = process.platform === 'win32' ? screen.screenToDipRect(null, game) : game;
-    const inset = Math.round(Math.min(12, rect.width * 0.008));
-    // Compute exact left edge of leftmost minion on a full 7-minion board (logical x = 472 in 1920x1080)
-    // using Unity Hearthstone's height-fit rule so the HUD NEVER overlaps any opponent minion!
+    const inset = Math.round(Math.min(8, rect.width * 0.006));
+    // Stay strictly inside the far-left dark table margin so the HUD NEVER overlaps:
+    // - 3-card Discover leftmost edge (logical x ≈ 420)
+    // - 4-card Discover leftmost card center (logical x = 400)
+    // - 7-minion opponent board leftmost edge (logical x ≈ 472)
+    // Using logical x = 365 as hard right cap keeps ~220px width on 16:10 (1512x949)
+    // and up to 244px on 16:9 / ultrawide screens.
     const scale = Math.min(rect.height / 1080, rect.width / 1440);
     const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
-    const boardSafeRight = Math.floor(logicalOriginX + 472 * scale) - 6;
-    const maxSafeWidth = Math.max(256, boardSafeRight - inset);
-    const width = Math.round(Math.min(maxSafeWidth, Math.max(276, Math.min(352, rect.width * 0.22))));
+    const safeRight = Math.floor(logicalOriginX + 365 * scale) - 6;
+    const maxSafeWidth = Math.max(212, safeRight - inset);
+    const width = Math.round(Math.min(maxSafeWidth, Math.max(216, Math.min(244, rect.width * 0.16))));
     const bounds = {
       x: Math.round(rect.x) + inset,
       y: Math.round(rect.y) + inset,

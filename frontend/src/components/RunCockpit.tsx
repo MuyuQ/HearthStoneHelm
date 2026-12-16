@@ -36,7 +36,7 @@ import {
   Trophy,
   Warning,
 } from '@phosphor-icons/react';
-import { api, detectHostPlatform } from '../api';
+import { api, detectHostPlatform, forceStopAutomation } from '../api';
 import { parseLatestStrategy, type matchView } from '../matchView';
 import {
   HS_CLASSES,
@@ -217,13 +217,28 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const handleStop = async (mode: 'now' | 'after_game') => {
     setBusyAction(`stop_${mode}`);
     try {
-      const res = await api.stop(mode);
+      if (mode === 'after_game') {
+        const res = await api.stop('after_game');
+        if (!res.ok) {
+          message.error(res.error || '停止请求失败');
+        } else {
+          message.info(res.message || '已设置本局结束后自动停止');
+          await onRefreshStatus();
+        }
+        return;
+      }
+      const res = await forceStopAutomation({
+        onEscalate: () => {
+          message.warning('挂机线程响应超时，正在强制终止并重启后端引擎…');
+        },
+      });
       if (!res.ok) {
         message.error(res.error || '停止请求失败');
+      } else if (res.forced) {
+        message.success(res.message);
+        await onRefreshStatus();
       } else {
-        message.info(
-          res.message || (mode === 'after_game' ? '已设置本局结束后自动停止' : '正在立即停止挂机')
-        );
+        message.info(res.message || '已停止挂机');
         await onRefreshStatus();
       }
     } catch (err) {

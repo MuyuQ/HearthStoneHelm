@@ -44,6 +44,12 @@ declare global {
         screen: boolean;
       }>;
       relaunchApp?: () => Promise<{ ok: boolean }>;
+      forceStopBackend?: () => Promise<{
+        ok: boolean;
+        restarted?: boolean;
+        url?: string;
+        error?: string;
+      }>;
       onEnvLog?: (callback: (line: string) => void) => () => void;
     };
   }
@@ -68,26 +74,123 @@ function baseUrl(): string {
   return '';
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 12000): Promise<T> {
   const base = baseUrl();
   if (!base && typeof window !== 'undefined' && window.location.protocol === 'file:') {
     throw new Error('后端尚未启动（首次运行环境引导模式）');
   }
-  const res = await fetch(`${base}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
-  });
-  const text = await res.text();
-  let data: unknown;
+  const controller = new AbortController();
+  const timer = timeoutMs > 0 ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
-    data = text ? JSON.parse(text) : {};
-  } catch {
-    throw new Error(`接口响应解析失败 (${res.status})`);
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      signal: init?.signal || controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let data: unknown;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error(`接口响应解析失败 (${res.status})`);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('后端响应超时（可能已阻塞）');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
-  return data as T;
+}
+
+export async function forceStopAutomation(options?: {
+  includeCancel?: boolean;
+  onEscalate?: () => void;
+}): Promise<{ ok: boolean; forced: boolean; message: string; error?: string }> {
+  const includeCancel = Boolean(options?.includeCancel);
+  let gracefulOk = false;
+  let gracefulMsg = '';
+  let lastError = '';
+
+  try {
+    const res = includeCancel ? await api.cancelAll() : await api.stop('now');
+    if (res.ok) {
+      gracefulOk = true;
+      gracefulMsg = res.message || (includeCancel ? '已触发全局急停' : '正在立即停止挂机');
+    } else {
+      lastError = res.error || '';
+    }
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : '停止请求超时';
+  }
+
+  // If graceful /api/stop returned ok, verify within 2.0s that automation actually exited
+  if (gracefulOk) {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => window.setTimeout(r, 320));
+      try {
+        const st = await api.getStatus();
+        if (!st.running && !st.starting) {
+          return { ok: true, forced: false, message: gracefulMsg };
+        }
+      } catch {
+        break;
+      }
+    }
+  }
+
+  // Best-effort secondary /api/cancel if we haven't tried it yet
+  if (!includeCancel) {
+    try {
+      await api.cancelAll();
+      await new Promise((r) => window.setTimeout(r, 450));
+      const st = await api.getStatus();
+      if (!st.running && !st.starting) {
+        return { ok: true, forced: false, message: gracefulMsg || '已强制中止挂机' };
+      }
+    } catch {
+      // Fall through to Electron process-tree force reset
+    }
+  }
+
+  // Final guarantee: if still running or backend is deadlocked, let Electron kill & respawn backend
+  if (typeof window !== 'undefined' && window.hsDesktop?.forceStopBackend) {
+    options?.onEscalate?.();
+    try {
+      const reset = await window.hsDesktop.forceStopBackend();
+      if (reset.ok) {
+        return {
+          ok: true,
+          forced: true,
+          message: '检测到后端阻塞，已强制终止并重启引擎恢复待机',
+        };
+      }
+      return {
+        ok: false,
+        forced: true,
+        message: '',
+        error: reset.error || '强制重置引擎失败',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        forced: true,
+        message: '',
+        error: err instanceof Error ? err.message : '强制重置引擎异常',
+      };
+    }
+  }
+
+  if (gracefulOk) {
+    return { ok: true, forced: false, message: gracefulMsg };
+  }
+  return { ok: false, forced: false, message: '', error: lastError || '停止失败，请重试' };
 }
 
 export interface ApiResult {
@@ -98,7 +201,7 @@ export interface ApiResult {
 }
 
 export const api = {
-  getStatus: () => requestJson<StatusSnapshot>('/api/status'),
+  getStatus: () => requestJson<StatusSnapshot>('/api/status', undefined, 3500),
 
   getLogs: (seq = 0) =>
     requestJson<{ seq?: number; next_seq?: number; lines?: LogEntry[] }>(`/api/logs?seq=${seq}`),
@@ -141,16 +244,24 @@ export const api = {
     }),
 
   stop: (mode: 'now' | 'after_game') =>
-    requestJson<ApiResult>('/api/stop', {
-      method: 'POST',
-      body: JSON.stringify({ mode }),
-    }),
+    requestJson<ApiResult>(
+      '/api/stop',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      },
+      3500
+    ),
 
   cancelAll: () =>
-    requestJson<ApiResult>('/api/cancel', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+    requestJson<ApiResult>(
+      '/api/cancel',
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+      3000
+    ),
 
   concedeNow: () =>
     requestJson<ApiResult>('/api/concede_now', {
