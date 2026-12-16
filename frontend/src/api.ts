@@ -294,9 +294,16 @@ export const api = {
     }),
 
   checkLog: (log_root: string) =>
-    requestJson<ApiResult & { exists?: boolean; files?: string[]; power_log?: boolean }>(
-      `/api/check_log?path=${encodeURIComponent(log_root)}`
-    ),
+    requestJson<
+      ApiResult & {
+        exists?: boolean;
+        checked?: boolean;
+        session?: string | null;
+        files?: string[];
+        power_log?: string | boolean | null;
+        power_log_found?: boolean;
+      }
+    >(`/api/check_log?path=${encodeURIComponent(log_root)}`),
 
   saveConcede: (cfg: ConcedeConfig) =>
     requestJson<ApiResult>('/api/concede', {

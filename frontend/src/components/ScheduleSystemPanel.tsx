@@ -162,8 +162,12 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     setCheckingLog(true);
     try {
       const res = await api.checkLog(logRoot);
-      if (!res.ok) {
-        message.warning(res.error || '日志目录校验未通过');
+      const passed =
+        res.ok !== undefined
+          ? Boolean(res.ok)
+          : Boolean(res.exists && (res.power_log_found || res.power_log || res.session));
+      if (!passed) {
+        message.warning(res.error || res.message || '日志目录校验未通过');
       } else {
         message.success(res.message || '炉石日志目录有效，Power.log 可正常读取');
       }

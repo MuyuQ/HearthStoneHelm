@@ -6494,15 +6494,16 @@ def api_cancel_schedule():
 def check_log_dir(path: str):
     path = str(path or "").strip()
     if not path:
-        return {"exists": False, "checked": False, "message": "请先输入日志目录。"}
+        return {"ok": False, "exists": False, "checked": False, "message": "请先输入日志目录。"}
     p = Path(path)
     if not p.is_dir():
-        return {"exists": False, "checked": True, "message": "目录不存在，请检查路径。"}
+        return {"ok": False, "exists": False, "checked": True, "message": "目录不存在，请检查路径。"}
     from power_log import find_latest_power_log, find_latest_session_dir
 
     session = find_latest_session_dir(p)
     plog = find_latest_power_log(p)
     result = {
+        "ok": True,
         "exists": True,
         "checked": True,
         "session": session.name if session else None,
@@ -6514,6 +6515,7 @@ def check_log_dir(path: str):
     elif session:
         result["message"] = "找到会话目录，暂无 Power.log（进行一局对战后自动生成）"
     else:
+        result["ok"] = False
         result["message"] = (
             "目录存在，但未发现炉石会话子目录（Hearthstone_时间戳 形式）"
         )
