@@ -51,7 +51,7 @@ REQUIRED_SABBERSTONE_XMLS = (
 )
 UPSTREAM_XML_BASE = (
     "https://raw.githubusercontent.com/AmazingAmbudance/HearthPilot/main/"
-    "fasterstone/SabberStoneCore/resources/Data"
+    "fasterstone/engine/SabberStoneCore/resources/Data"
 )
 
 
@@ -99,7 +99,7 @@ def cmd_use(args) -> int:
 
 
 def _ensure_sabberstone_xmls(pilot_root: Path) -> None:
-    data_dir = pilot_root / "fasterstone" / "SabberStoneCore" / "resources" / "Data"
+    data_dir = pilot_root / "fasterstone" / "engine" / "SabberStoneCore" / "resources" / "Data"
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in REQUIRED_SABBERSTONE_XMLS:
         target = data_dir / name

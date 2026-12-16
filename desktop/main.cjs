@@ -182,12 +182,21 @@ function ensureSeededRuntimeWorkspace(seedDir) {
   const targetDir = path.join(app.getPath('userData'), 'runtime-workspace');
   const markerPath = path.join(targetDir, '.seed-meta.json');
   const currentVersion = String(app.getVersion() || '0.0.0');
+  const pilotSrcPath = path.join(seedDir, 'hearthpilot', 'exp', 'AutoStoneAdvisor.cs');
+  const pilotStamp = (() => {
+    try {
+      const st = fs.statSync(pilotSrcPath);
+      return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+    } catch {
+      return '0';
+    }
+  })();
   const seedStat = (() => {
     try {
       const st = fs.statSync(path.join(seedDir, 'arriver', 'web_ui.py'));
       const feIndex = path.join(seedDir, 'frontend', 'dist', 'index.html');
       const feMtime = fs.existsSync(feIndex) ? Math.trunc(fs.statSync(feIndex).mtimeMs) : 0;
-      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}`;
+      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}`;
     } catch {
       return currentVersion;
     }
@@ -210,6 +219,10 @@ function ensureSeededRuntimeWorkspace(seedDir) {
     // Clear stale hashed Vite frontend bundle before copying fresh frontend/dist
     if (seedHasFrontend) {
       fs.rmSync(path.join(targetDir, 'frontend', 'dist'), { recursive: true, force: true });
+    }
+    // If upstream HearthPilot C# sources changed, invalidate old compiled Experiment.dll so bootstrap rebuilds it
+    if (existingMeta && existingMeta.pilotStamp && existingMeta.pilotStamp !== pilotStamp) {
+      fs.rmSync(path.join(targetDir, 'hearthpilot', 'exp', 'bin'), { recursive: true, force: true });
     }
     // Copy pristine source files from read-only app bundle into writable userData workspace
     // without clobbering user .venv, checkpoints/*.pt, ui_config.json, logs, or compiled bins.
@@ -241,7 +254,11 @@ function ensureSeededRuntimeWorkspace(seedDir) {
     copyTreePreservingUserData(seedDir, targetDir);
     fs.writeFileSync(
       markerPath,
-      JSON.stringify({ seedStamp: seedStat, version: currentVersion, syncedAt: new Date().toISOString() }, null, 2),
+      JSON.stringify(
+        { seedStamp: seedStat, pilotStamp, version: currentVersion, syncedAt: new Date().toISOString() },
+        null,
+        2
+      ),
       'utf8'
     );
     return isValidProjectRoot(targetDir) ? targetDir : null;

@@ -298,7 +298,7 @@ pnpm --dir frontend run dev
 
 | 参考项目 | 仓库链接 | 参考版本 / Tag / Commit ID | 在本项目中的角色与参考内容 |
 | :--- | :--- | :--- | :--- |
-| **HearthPilot** | [AmazingAmbudance/HearthPilot](https://github.com/AmazingAmbudance/HearthPilot) | Release `V6` · Patch `37.2.2`<br/>权重 `hearthpilot-r12a-eotv3-mild-18k.pt` | 核心策略与神经搜索推理层（`.NET 10` 搜索服务、`AutoStoneNet` 策略估值网络、52 套标准牌组及 `Power.log` 状态追踪器） |
+| **HearthPilot** | [AmazingAmbudance/HearthPilot](https://github.com/AmazingAmbudance/HearthPilot) | Commit `f417243` · Release `V6` · Patch `37.2.2` Build `260747`<br/>权重 `hearthpilot-r12a-eotv3-mild-18k.pt` | 核心策略与神经搜索推理层（`.NET 10` 搜索服务、`AutoStoneNet` 策略估值网络、52 套标准牌组及 `Power.log` 状态追踪器） |
 | **HSArriver-Moyu**<br/>*(HSLegendArriver)* | [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) | Tag `v2026.11.10` · Commit `4a8ced1`<br/>*(上游基线 `Donald-Yip` `v2026.10.24` / `53919aa`)* | 核心对局状态机与操作层基座（日志后置条件确认流、古神/拼装/发现/回溯全套实战热修、真人化轨迹、投降风控与常驻守护） |
 | **AutoHS** | [learnerLj/AutoHS](https://github.com/learnerLj/AutoHS)<br/>[Yiyuan-Dong/AutoHS](https://github.com/Yiyuan-Dong/AutoHS) | Commit `3becbf3` (`learnerLj/AutoHS`) | 早期状态机脉络与 macOS 平台底层适配参考（Quartz 窗口探测、`16:9` 居中坐标映射、Unity `LeftMouseDragged` 拖拽兼容与 Apple Vision OCR 方案） |
 | **FasterStone / SoloStone** | [KeyStarr/SoloStone](https://github.com/KeyStarr/SoloStone) | Commit `8f58654`（Patch `37.0.0`） | 高速写时复制（CoW）离线《炉石传说》规则仿真引擎基线 |
