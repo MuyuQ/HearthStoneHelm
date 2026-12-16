@@ -1689,10 +1689,12 @@ def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_p
             cfg = web_ui.load_config()
         assert cfg["log_root"] == str(fake_logs)
         assert cfg["name"] == "TestHero#12345"
+        assert cfg["human_like"]["enabled"] is True
         assert cfg_path.is_file()
         persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
         assert persisted["log_root"] == str(fake_logs)
         assert persisted["name"] == "TestHero#12345"
+        assert persisted["human_like"]["enabled"] is True
     finally:
         web_ui.CONFIG_PATH = orig_cfg_path
 

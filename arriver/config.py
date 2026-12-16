@@ -243,7 +243,7 @@ def rank_stop_settings() -> dict:
 #                        （那时脚本本来就在空转等待，不会拖慢自己的出牌）。
 # 真实值保存在 ui_config.json 的 human_like 段；这里提供默认值与读取函数。
 DEFAULT_HUMAN_LIKE = {
-    "enabled": False,
+    "enabled": True,
     "hand_hover_enabled": True,
     "minion_hover_enabled": True,
     "post_delay_min": 0.5,

@@ -373,6 +373,7 @@ DEFAULT_CONFIG = {
     "log_root": "",
     "schedule_start": None,
     "schedule_end": None,
+    "human_like": {**DEFAULT_HUMAN_LIKE, **DEFAULT_HUMAN_LIKE_EXTRAS},
     "auto_concede": dict(DEFAULT_AUTO_CONCEDE),
     # 卡组识别投降：和 auto_concede 并存，各自独立开关。
     "auto_surrender": dict(DEFAULT_AUTO_SURRENDER),

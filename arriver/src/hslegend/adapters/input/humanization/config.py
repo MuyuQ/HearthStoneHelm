@@ -182,7 +182,7 @@ class SessionConfig:
 class HumanizationConfig:
     """Top-level configuration aggregating all humanization subsystems."""
 
-    enabled: bool = False
+    enabled: bool = True
     preset: str = "balanced"
     seed: int | None = None
     trajectory: TrajectoryConfig = TrajectoryConfig()
@@ -200,7 +200,7 @@ class HumanizationConfig:
         if preset_name not in PRESETS:
             preset_name = "balanced"
 
-        enabled = _parse_bool(data.get("enabled"), False)
+        enabled = _parse_bool(data.get("enabled"), True)
         raw_seed = data.get("seed")
         seed: int | None = None
         if raw_seed is not None and not isinstance(raw_seed, bool) and str(raw_seed).strip() != "":
