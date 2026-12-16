@@ -23,6 +23,7 @@ import _srcpath  # noqa: F401
 import hs_logging
 from web_runtime import resident as _web_resident
 
+import re
 import sys
 
 
@@ -382,14 +383,106 @@ DEFAULT_CONFIG = {
 }
 
 
-def load_config() -> dict:
+_BATTLETAG_CHOICE_RE = re.compile(
+    r"DebugPrintEntityChoices\(\)\s*-\s*id=\d+\s+Player=([^\s\r\n]+#\d+)"
+)
+
+
+def _detect_default_log_root() -> str:
+    """Resolve the platform default Hearthstone Logs directory for first-run autofill."""
     try:
-        data = json.loads(CONFIG_PATH.read_text(encoding="utf8"))
-        if not isinstance(data, dict):
-            return dict(DEFAULT_CONFIG)
-        return {**DEFAULT_CONFIG, **data}
+        from config import HEARTHSTONE_LOG_ROOT as _cfg_root
     except Exception:
-        return dict(DEFAULT_CONFIG)
+        _cfg_root = ""
+    candidates = []
+    if _cfg_root:
+        candidates.append(str(_cfg_root))
+    if sys.platform == "darwin":
+        candidates.extend([
+            "/Applications/Hearthstone/Logs",
+            str(Path.home() / "Applications" / "Hearthstone" / "Logs"),
+            str(Path.home() / "Library" / "Logs" / "Blizzard Entertainment" / "Hearthstone"),
+        ])
+    elif sys.platform == "win32":
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            candidates.append(str(Path(local_app) / "Blizzard" / "Hearthstone" / "Logs"))
+        candidates.extend([
+            r"C:\Program Files (x86)\Hearthstone\Logs",
+            r"D:\Hearthstone\Logs",
+        ])
+    for cand in candidates:
+        if cand and Path(cand).is_dir():
+            return cand
+    if sys.platform == "darwin":
+        return "/Applications/Hearthstone/Logs"
+    return str(_cfg_root or "")
+
+
+def _detect_local_battletag(log_root: str) -> str:
+    """Auto-detect the local player's BattleTag from recent Hearthstone Power.log files.
+
+    `DebugPrintEntityChoices() - id=N Player=<BattleTag#1234>` is emitted exclusively
+    for the local client's Mulligan / Discover choices, so it never picks an opponent.
+    """
+    if not log_root:
+        return ""
+    root_path = Path(log_root)
+    if not root_path.is_dir():
+        return ""
+    try:
+        log_dirs = sorted(
+            (p for p in root_path.glob("Hearthstone_*") if p.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return ""
+    for d in log_dirs[:4]:
+        plog = d / "Power.log"
+        if not plog.is_file():
+            continue
+        try:
+            size = plog.stat().st_size
+            with plog.open("rb") as fh:
+                if size > 1024 * 1024:
+                    fh.seek(size - 1024 * 1024)
+                chunk = fh.read().decode("utf-8", errors="ignore")
+            matches = _BATTLETAG_CHOICE_RE.findall(chunk)
+            if matches:
+                tag = matches[-1].strip()
+                if tag and tag != "UNKNOWN HUMAN PLAYER":
+                    return tag
+        except OSError:
+            continue
+    return ""
+
+
+def load_config() -> dict:
+    raw_exists = CONFIG_PATH.is_file()
+    try:
+        data = json.loads(CONFIG_PATH.read_text(encoding="utf8")) if raw_exists else {}
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+    merged = {**DEFAULT_CONFIG, **data}
+    dirty = False
+    if not str(merged.get("log_root") or "").strip():
+        detected_root = _detect_default_log_root()
+        if detected_root:
+            merged["log_root"] = detected_root
+            dirty = True
+    if not str(merged.get("name") or "").strip():
+        detected_tag = _detect_local_battletag(str(merged.get("log_root") or ""))
+        if detected_tag:
+            merged["name"] = detected_tag
+            dirty = True
+    if dirty and not raw_exists:
+        save_config(merged)
+    elif dirty and (not str(data.get("log_root") or "").strip() or not str(data.get("name") or "").strip()):
+        save_config(merged)
+    return merged
 
 
 def save_config(cfg: dict):

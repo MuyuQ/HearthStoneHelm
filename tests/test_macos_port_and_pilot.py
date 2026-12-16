@@ -1667,6 +1667,36 @@ def test_old_god_second_ability_ignores_reordered_power_options():
     assert adapted.manual_action.target is None
 
 
+def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_path):
+    """First-run load_config() should auto-fill default log_root & local BattleTag and persist them."""
+    import json
+    import web_ui
+
+    fake_logs = tmp_path / "Logs"
+    sess_dir = fake_logs / "Hearthstone_2026_12_16_18_00_00"
+    sess_dir.mkdir(parents=True)
+    (sess_dir / "Power.log").write_text(
+        "D 18:01:02.1000000 GameState.DebugPrintEntityChoices() - id=1 Player=TestHero#12345 TaskList=1\n"
+        "D 18:01:05.2000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=Opponent#9999 tag=TURN value=2\n",
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "ui_config.json"
+    orig_cfg_path = web_ui.CONFIG_PATH
+    try:
+        web_ui.CONFIG_PATH = cfg_path
+        with patch.object(web_ui, "_detect_default_log_root", return_value=str(fake_logs)):
+            cfg = web_ui.load_config()
+        assert cfg["log_root"] == str(fake_logs)
+        assert cfg["name"] == "TestHero#12345"
+        assert cfg_path.is_file()
+        persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert persisted["log_root"] == str(fake_logs)
+        assert persisted["name"] == "TestHero#12345"
+    finally:
+        web_ui.CONFIG_PATH = orig_cfg_path
+
+
 
 
 

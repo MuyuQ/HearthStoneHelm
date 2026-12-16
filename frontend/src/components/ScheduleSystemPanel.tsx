@@ -70,10 +70,15 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     if (!schedDeck && status.strategy?.key?.startsWith('hearthpilot:')) {
       setSchedDeck(status.strategy.key);
     }
+    const serverName = status.config?.name || '';
+    const serverLogRoot = status.config?.log_root || '';
     if (!cfgInitRef.current) {
       cfgInitRef.current = true;
-      setPlayerName(status.config?.name || '');
-      setLogRoot(status.config?.log_root || '');
+      setPlayerName(serverName);
+      setLogRoot(serverLogRoot);
+    } else {
+      setPlayerName((prev) => (prev ? prev : serverName));
+      setLogRoot((prev) => (prev ? prev : serverLogRoot));
     }
   }, [status, schedDeck]);
 
