@@ -8,6 +8,7 @@ import type {
   LogEntry,
   MacPermissionsState,
   RankStopConfig,
+  RegionsPreviewResponse,
   ResidentConfig,
   SelfCheckResult,
   StatusSnapshot,
@@ -29,7 +30,7 @@ declare global {
       notifyThemeChanged?: (isDark: boolean) => void;
       saveThemeMode?: (mode: ThemeMode, isDark: boolean) => void;
       probeEnv?: () => Promise<EnvStatusResponse>;
-      installEnv?: (mirror: string) => Promise<{
+      installEnv?: (mirror: string, boxOnly?: boolean) => Promise<{
         ok: boolean;
         ready: boolean;
         status?: EnvStatusResponse;
@@ -44,6 +45,7 @@ declare global {
         screen: boolean;
       }>;
       relaunchApp?: () => Promise<{ ok: boolean }>;
+      relaunchAsAdmin?: () => Promise<{ ok: boolean; error?: string }>;
       forceStopBackend?: () => Promise<{
         ok: boolean;
         restarted?: boolean;
@@ -215,6 +217,37 @@ export const api = {
       : requestJson<{ ok: boolean; result: SelfCheckResult }>('/api/selfcheck'),
 
   getHearthPilot: () => requestJson<HearthPilotEndpointInfo>('/api/hearthpilot'),
+  calibrateBox: () => requestJson<ApiResult>('/api/calibrate', {
+    method: 'POST',
+    body: JSON.stringify({ target: 'recommendation' }),
+  }),
+  fetchRegions: async (): Promise<RegionsPreviewResponse> => {
+    const raw = await requestJson<
+      RegionsPreviewResponse & { result?: RegionsPreviewResponse }
+    >('/api/regions', undefined, 15000);
+    if (raw && raw.result && typeof raw.result === 'object') {
+      return { ...raw.result, ok: Boolean(raw.ok && raw.result.ok), error: raw.error || raw.result.error };
+    }
+    return raw;
+  },
+  setBoxDom: (enabled: boolean) => requestJson<ApiResult>('/api/box_dom', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
+  }),
+  launchBox: (mode: 'dom' | 'ocr', restartIfRunning = true) =>
+    requestJson<ApiResult>(
+      '/api/box/launch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode, restart_if_running: restartIfRunning }),
+      },
+      35000
+    ),
+  alignHearthstoneWindow: (width = 1920, height = 1080) =>
+    requestJson<ApiResult>('/api/hs_window/align', {
+      method: 'POST',
+      body: JSON.stringify({ width, height }),
+    }),
 
   searchCards: async (query: string): Promise<Array<{ id: string; name: string; cost?: number }>> => {
     if (!query.trim()) return [];
@@ -373,10 +406,10 @@ export const api = {
 
   getEnvStatus: () => requestJson<EnvStatusResponse>('/api/env/status'),
 
-  installEnv: (mirror: string, forceRebuild = false) =>
+  installEnv: (mirror: string, forceRebuild = false, boxOnly = false) =>
     requestJson<ApiResult & { env?: EnvStatusResponse }>('/api/env/install', {
       method: 'POST',
-      body: JSON.stringify({ mirror, force_sync: true, force_rebuild: forceRebuild }),
+      body: JSON.stringify({ mirror, force_sync: true, force_rebuild: forceRebuild, box_only: boxOnly }),
     }),
 
   saveThemeMode: (themeMode: ThemeMode) =>

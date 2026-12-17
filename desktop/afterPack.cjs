@@ -1,5 +1,44 @@
 const { execFileSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
+
+function findRceditWin() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const cacheRoot = path.join(localAppData, 'electron-builder', 'Cache', 'winCodeSign');
+  if (fs.existsSync(cacheRoot)) {
+    for (const entry of fs.readdirSync(cacheRoot)) {
+      const cand = path.join(cacheRoot, entry, 'rcedit-x64.exe');
+      if (fs.existsSync(cand)) return cand;
+    }
+  }
+  return null;
+}
+
+function patchWindowsExecutableManifest(context) {
+  const exePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`);
+  if (!fs.existsSync(exePath)) return;
+  try {
+    const raw = fs.readFileSync(exePath);
+    if (raw.includes(Buffer.from('requireAdministrator', 'ascii'))) {
+      console.log(`[afterPack] requireAdministrator already present -> ${exePath}`);
+      return;
+    }
+  } catch {
+    // Fall through to rcedit patch
+  }
+  const rcedit = findRceditWin();
+  if (!rcedit) {
+    console.warn('[afterPack] rcedit-x64.exe not found; skipping manifest/icon patch');
+    return;
+  }
+  const iconPath = path.join(__dirname, 'build', 'icon.ico');
+  const args = [exePath, '--set-requested-execution-level', 'requireAdministrator'];
+  if (fs.existsSync(iconPath)) {
+    args.push('--set-icon', iconPath);
+  }
+  console.log(`[afterPack] rcedit requireAdministrator -> ${exePath}`);
+  execFileSync(rcedit, args, { stdio: 'inherit' });
+}
 
 function detectDefaultLocalIdentity() {
   try {
@@ -17,6 +56,10 @@ function detectDefaultLocalIdentity() {
 }
 
 exports.default = async function afterPack(context) {
+  if (context.electronPlatformName === 'win32' && process.platform === 'win32') {
+    patchWindowsExecutableManifest(context);
+    return;
+  }
   if (process.platform !== 'darwin') return;
   const appName = context.packager.appInfo.productFilename;
   const appPath = path.join(context.appOutDir, `${appName}.app`);

@@ -283,6 +283,7 @@ from config import (
     save_theme_mode_setting,
     strategy_label,
     strategy_options,
+    uses_box_ai,
     strategy_setting,
     theme_mode_setting,
 )
@@ -1444,39 +1445,6 @@ def _persist_schedule(start_dt, end_dt):
 
 
 # ---------------------------------------------------------------- 自动化线程
-def _startup_box_check():
-    """控制台启动即检查盒子（R22）：网页一打开就检测/拉起 HSAng，不等「开始对战」。
-
-    只做「调试端口可用」这一件事：不装配 reader、不碰 OCR、不要求自动化已启动，
-    因此可以放在 main() 的后台线程里跑（盒子没开时最长要等 ~8s 端口就绪，外加
-    可能的 3s 观察窗 / 6s 重启窗口，不能拖住端口绑定与环境自检）。
-
-    与原有的「开始对战」路径（``_start_automation`` → ``fsm.init()`` →
-    ``initialize_recommendation_automation()``）**幂等**：端口已监听就返回
-    already，不会重复启动；launcher 里还有一把锁，两条路径并发时也只启动一个盒子。
-    失败只写 WARN（附可执行的下一步），控制台照常可用，点「开始对战」时还会再试。
-    """
-    try:
-        settings = box_dom_settings()
-    except Exception as exc:  # noqa: BLE001 - 读配置失败也不能拖垮控制台
-        _log("WARN", f"启动检查盒子：读取 box_dom 配置失败（继续启动）：{exc}")
-        return
-    try:
-        from src.box_api.launcher import ensure_box_debug_for_settings
-
-        result = ensure_box_debug_for_settings(
-            settings,
-            attempts=2,
-            retry_delay=2.0,
-            log=lambda text: _log("SYS", f"启动检查盒子：{text}"),
-        )
-    except Exception as exc:  # noqa: BLE001 - 启动期任何异常都不影响控制台
-        _log("WARN", f"启动检查盒子失败（不影响控制台）：{exc}")
-        return
-    level = "SYS" if result.get("ok") else "WARN"
-    _log(level, f"启动检查盒子：{result.get('message')}")
-
-
 def _reset_score(fsm):
     """战绩清零：只有“重新开始”（网页/浮窗的「开始对战」）才调用。
 
@@ -1492,10 +1460,25 @@ def _start_automation(reset_stats: bool = True):
     """启动自动化；reset_stats=False 表示浮窗「恢复」续跑，保留已有战绩。"""
     if CTRL.advisor is not None:
         return False, _CLOSE_ADVISOR
+    if uses_box_ai():
+        from src.box_api.health import box_health, box_health_error
+
+        error = box_health_error(box_health(force=True))
+        if error:
+            return False, error
+    elif sys.platform == "win32":
+        from hslegend.adapters.hearthpilot.planner import probe_hearthpilot_environment
+
+        if not probe_hearthpilot_environment().get("ready"):
+            return False, "HearthPilot 推理环境未就绪，请打开环境向导安装 HearthPilot 依赖。"
     # 函数入口先通知常驻「马上要（重新）启动」：让暂停期间累积的日志年龄在
     # settle_seconds 宽限期内不参与卡死判定（否则手动开始后第一次 poll 就被
     # 当成日志卡死并触发恢复/装配，和用户抢鼠标）。
     _resident_note_automation_started()
+    try:
+        _stop_calibration()
+    except Exception:
+        pass
     cfg = load_config()
     name = (cfg.get("name") or "").strip()
     log_root = (cfg.get("log_root") or "").strip()
@@ -1586,6 +1569,17 @@ def _automation_worker(fsm):
         with CTRL.lock:
             CTRL.last_error = "自动化运行异常：请查看页面「实时日志」中的 ERROR 详情。"
     finally:
+        box_reason = getattr(fsm, "box_stop_reason", "")
+        box_recover_scheduled = False
+        if box_reason:
+            if (
+                sys.platform == "win32"
+                and _resident_enabled()
+                and not _resident_stop_reason()
+            ):
+                box_recover_scheduled = True
+            else:
+                _resident_request_pause("box_unavailable")
         _stdout_capture_stop()
         # 热键**不注销**：Ctrl+Q 要在空闲、手动进对战、等界面这些阶段都有效
         # （它由控制台启动时注册，生命周期跟控制台一致，不跟自动化走）。
@@ -1594,6 +1588,11 @@ def _automation_worker(fsm):
         except Exception:
             pass
         with CTRL.lock:
+            if box_reason and not box_recover_scheduled:
+                CTRL.stopped_by = "box_unavailable"
+                CTRL.last_error = box_reason
+            elif box_reason:
+                CTRL.last_error = box_reason
             summary = {
                 "games": int(fsm.game_count),
                 "wins": int(fsm.win_count),
@@ -1633,6 +1632,8 @@ def _automation_worker(fsm):
             )
         else:
             _log("SYS", "自动化结束。")
+        if box_recover_scheduled:
+            _resident_recover_box_async(box_reason)
         # 收尾：补写最后一次回合到 JSONL；写入 run_end；按配置可选自动导出与自动上报。
         _flush_battle_blocks()
         try:
@@ -2518,10 +2519,12 @@ def api_save_strategy(body):
     with CTRL.lock:
         if CTRL.advisor is not None:
             return {"ok": False, "error": _CLOSE_ADVISOR}
-        if CTRL.automation_thread is not None and not _hot_requested(body):
+        if CTRL.starting or (CTRL.automation_thread is not None and (
+            uses_box_ai(key) != uses_box_ai() or not _hot_requested(body)
+        )):
             return {
                 "ok": False,
-                "error": "自动化运行中，请先停止后再修改策略（改完下一局生效）。",
+                "error": "请停止挂机后再切换推荐来源。",
             }
         try:
             saved = save_strategy_setting(key)
@@ -2589,7 +2592,17 @@ def _auto_evolution_status() -> dict:
         return {}
 
 
+def _cached_box_context_summary() -> dict:
+    if not uses_box_ai() or not box_dom_settings()["enabled"]:
+        return {"connected": False}
+    from src.box_api.global_context import summarize_global_box_context
+
+    return summarize_global_box_context()
+
+
 def _box_context_summary() -> dict:
+    if not uses_box_ai():
+        return {"connected": False}
     try:
         from src.box_api.global_context import get_global_box_context, summarize_global_box_context
 
@@ -2680,6 +2693,113 @@ def api_save_box_fallback(body):
     }
 
 
+_BOX_STATUS_CACHE: dict = {"ts": 0.0, "value": None}
+
+
+def _cached_box_status(force: bool = False) -> dict:
+    """Windows 炉石盒子进程与 9222 CDP 调试端口轻量状态快照（2s 缓存）。"""
+    if sys.platform != "win32":
+        return {"running": False, "cdp_ready": False, "port": 9222, "exe_path": ""}
+    now = time.monotonic()
+    dom_cfg = box_dom_settings()
+    port = int(dom_cfg.get("port") or 9222)
+    exe = str(dom_cfg.get("exe_path") or "")
+    cached = _BOX_STATUS_CACHE.get("value")
+    if (
+        not force
+        and cached is not None
+        and cached.get("port") == port
+        and (now - float(_BOX_STATUS_CACHE.get("ts") or 0.0)) < 2.0
+    ):
+        return dict(cached)
+    try:
+        from src.box_api.launcher import box_runtime_status
+
+        info = box_runtime_status(port=port, exe=exe)
+    except Exception:
+        info = {"running": False, "cdp_ready": False, "port": port, "exe_path": exe}
+    _BOX_STATUS_CACHE["ts"] = now
+    _BOX_STATUS_CACHE["value"] = dict(info)
+    return info
+
+
+def api_launch_box(body=None):
+    """Windows 端一键启动炉石盒子（DOM 模式带 --remote-debugging-port=9222，OCR 模式普通启动）。"""
+    body = body or {}
+    if sys.platform != "win32":
+        return {"ok": False, "error": "炉石盒子启动仅支持 Windows。"}
+    dom_cfg = box_dom_settings()
+    mode = str(body.get("mode") or ("dom" if dom_cfg.get("enabled") else "ocr")).strip().lower()
+    if mode not in ("dom", "ocr"):
+        mode = "dom" if dom_cfg.get("enabled") else "ocr"
+    port = int(body.get("port") or dom_cfg.get("port") or 9222)
+    exe = str(body.get("exe_path") or dom_cfg.get("exe_path") or "").strip()
+    restart_if_running = bool(body.get("restart_if_running", True))
+    force_restart = bool(body.get("force_restart", False))
+    from src.box_api.launcher import launch_box_for_mode
+
+    _log("SYS", f"正在启动炉石盒子（模式：{'盒子 DOM' if mode == 'dom' else '盒子 OCR'}，端口 {port}）…")
+    result = launch_box_for_mode(
+        mode=mode,
+        port=port,
+        exe=exe,
+        restart_if_running=restart_if_running,
+        force_restart=force_restart,
+    )
+    _LIVE_SERVICES_CACHE["ts"] = 0.0
+    box_status = _cached_box_status(force=True)
+    msg = str(result.get("message") or "")
+    if result.get("ok"):
+        _log("SYS", msg)
+        return {
+            "ok": True,
+            "action": result.get("action"),
+            "message": msg,
+            "box_status": box_status,
+        }
+    _log("WARN", msg or "启动炉石盒子失败")
+    return {
+        "ok": False,
+        "action": result.get("action"),
+        "error": msg or "启动炉石盒子失败",
+        "box_status": box_status,
+    }
+
+
+def api_align_hs_window(body=None):
+    """Windows 端一键将《炉石传说》窗口客户区对齐到 1920×1080（或指定 16:9 尺寸）。"""
+    body = body or {}
+    if sys.platform != "win32":
+        return {"ok": False, "error": "窗口尺寸对齐仅支持 Windows。"}
+    try:
+        width = int(body.get("width") or 1920)
+        height = int(body.get("height") or 1080)
+    except (TypeError, ValueError):
+        width, height = 1920, 1080
+    import hs_window
+
+    hwnd = hs_window.hearthstone_hwnd()
+    if not hwnd:
+        return {"ok": False, "error": "未检测到正在运行的《炉石传说》窗口，请先启动游戏。"}
+    if not hs_window.has_thickframe(hwnd):
+        cur = hs_window.current_client_size(hwnd)
+        size_txt = f"{cur[0]}×{cur[1]}" if cur else "未知"
+        return {
+            "ok": False,
+            "error": f"当前炉石为全屏/无边框模式（{size_txt}），请在游戏「选项 → 图形」中切换为窗口化并选择 1920×1080。",
+        }
+    actual = hs_window.set_client_size(width, height, hwnd=hwnd)
+    if not actual:
+        return {"ok": False, "error": "调整炉石窗口尺寸失败（请确认以管理员身份运行）。"}
+    _log("SYS", f"已将炉石窗口客户区调整为 {actual[0]}×{actual[1]}。")
+    return {
+        "ok": True,
+        "width": actual[0],
+        "height": actual[1],
+        "message": f"炉石窗口客户区已对齐为 {actual[0]}×{actual[1]}",
+    }
+
+
 def api_save_box_dom(body):
     """保存盒子非 OCR 直读（ui_config.json 的 box_dom 键，R20）。
 
@@ -2687,8 +2807,10 @@ def api_save_box_dom(body):
     （下一局才生效），非法端口等由 config.save_box_dom_setting 抛 ValueError。
     """
     body = body or {}
+    if sys.platform != "win32":
+        return {"ok": False, "error": "盒子读取设置仅支持 Windows。"}
     with CTRL.lock:
-        if CTRL.automation_thread is not None:
+        if CTRL.starting or CTRL.automation_thread is not None:
             return {
                 "ok": False,
                 "error": "自动化运行中，请先停止后再修改非 OCR 模式（改完下一局生效）。",
@@ -2698,9 +2820,8 @@ def api_save_box_dom(body):
             saved = save_box_dom_setting(
                 enabled=body.get("enabled", current["enabled"]),
                 port=body.get("port", current["port"]),
-                auto_start=body.get("auto_start", current["auto_start"]),
-                restart_if_running=body.get(
-                    "restart_if_running", current["restart_if_running"]),
+                auto_start=False,
+                restart_if_running=False,
                 dom_only=body.get("dom_only", current["dom_only"]),
                 # 允许 OCR 兜底（默认 true）：旧客户端不带该字段 = 沿用当前值；
                 # 字符串 "0"/"off" 等归一交给 config.normalize_box_dom。
@@ -2754,7 +2875,7 @@ def api_start(body: dict):
             try:
                 save_strategy_setting(req_strat)
             except KeyError:
-                return {"ok": False, "error": f"未知的训练卡组：{req_strat}"}
+                    return {"ok": False, "error": f"未知的推荐来源或训练套牌：{req_strat}"}
         active_strat = strategy_setting()
         if not active_strat:
             return {
@@ -2771,6 +2892,10 @@ def api_start(body: dict):
     # 把「starting 已生效、settle 还没刷新」这段极窄窗口也纳入宽限，避免暂停期间
     # 累积的大日志年龄在这一瞬间被判成卡死。
     _resident_note_automation_started()
+    try:
+        _stop_calibration()
+    except Exception:
+        pass
     try:
         if not keep_schedule:
             _persist_schedule(None, None)
@@ -3099,6 +3224,8 @@ def api_schedule(body: dict):
     body = body or {}
     req_strat = str(body.get("strategy") or "").strip()
     if req_strat:
+        if (CTRL.starting or CTRL.automation_thread is not None) and uses_box_ai(req_strat) != uses_box_ai():
+            return {"ok": False, "error": "请停止挂机后再切换定时任务的推荐来源。"}
         try:
             save_strategy_setting(req_strat)
         except KeyError:
@@ -3160,12 +3287,32 @@ CALIBRATION_HINT = (
 )
 
 
+def _iter_calibration_procs() -> list:
+    """查找当前正在运行的 calibrate_roi.py 进程（含 Windows venv stub 下的真实 python 子进程）。"""
+    found = []
+    try:
+        import psutil
+
+        for p in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                cmdline = " ".join(p.info.get("cmdline") or ()).lower()
+            except Exception:
+                continue
+            if "calibrate_roi.py" in cmdline:
+                found.append(p)
+    except Exception:
+        pass
+    return found
+
+
 def _calibration_running() -> bool:
     proc = _CALIBRATION_PROC
     try:
-        return proc is not None and proc.poll() is None
+        if proc is not None and proc.poll() is None:
+            return True
     except Exception:
-        return False
+        pass
+    return bool(_iter_calibration_procs())
 
 
 def _start_calibration(target: str = "") -> dict:
@@ -3218,16 +3365,64 @@ def _start_calibration(target: str = "") -> dict:
 
 
 def _stop_calibration() -> dict:
-    """关掉校准窗口（浮窗「校准」再点一次 / 关闭脚本时）。"""
+    """关掉校准窗口（浮窗「校准」再点一次 / 开始对战 / 关闭脚本时）。
+
+    Windows 下 venv 的 python.exe 往往是一个 launcher stub，会再拉起真实
+    python.exe 子进程；仅调用 proc.terminate() 只会杀掉 stub 导致校准窗
+    口残留，这里统一递归结束进程树并清理残留 calibrate_roi.py。
+    """
     global _CALIBRATION_PROC
     proc, _CALIBRATION_PROC = _CALIBRATION_PROC, None
-    if proc is None:
-        return {"ok": True, "running": False, "message": "校准窗口未在运行"}
+    targets = []
+    seen_pids: set[int] = set()
     try:
-        if proc.poll() is None:
-            proc.terminate()
-    except Exception as exc:
-        return {"ok": False, "error": f"关闭校准工具失败：{exc}"}
+        import psutil
+    except Exception:
+        psutil = None
+
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                if psutil is not None:
+                    try:
+                        parent = psutil.Process(proc.pid)
+                        for ch in parent.children(recursive=True):
+                            if ch.pid not in seen_pids:
+                                seen_pids.add(ch.pid)
+                                targets.append(ch)
+                        if parent.pid not in seen_pids:
+                            seen_pids.add(parent.pid)
+                            targets.append(parent)
+                    except Exception:
+                        proc.terminate()
+                else:
+                    proc.terminate()
+        except Exception as exc:
+            return {"ok": False, "error": f"关闭校准工具失败：{exc}"}
+
+    for p in _iter_calibration_procs():
+        if p.pid not in seen_pids:
+            seen_pids.add(p.pid)
+            targets.append(p)
+
+    if not targets:
+        return {"ok": True, "running": False, "message": "校准窗口未在运行"}
+
+    for p in targets:
+        try:
+            p.terminate()
+        except Exception:
+            pass
+    if psutil is not None:
+        try:
+            _, alive = psutil.wait_procs(targets, timeout=1.5)
+            for p in alive:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        except Exception:
+            pass
     return {"ok": True, "running": False, "message": "已关闭校准窗口"}
 
 
@@ -3245,7 +3440,13 @@ def api_calibrate(body=None):
 
     body 可选 `{"target": "main_menu_battle"}`：一打开就停在那个框上。
     """
+    if sys.platform != "win32":
+        return {"ok": False, "error": "盒子区域校准仅支持 Windows。"}
     body = body or {}
+    if str(body.get("action") or "").strip().lower() in ("close", "stop"):
+        return _stop_calibration()
+    if CTRL.starting or CTRL.automation_thread is not None or CTRL.advisor is not None:
+        return {"ok": False, "error": "请停止当前运行再校准。"}
     result = _start_calibration(str(body.get("target") or ""))
     if not result.get("ok"):
         return result
@@ -3507,66 +3708,19 @@ def _liveness_state() -> dict:
     return state
 
 
-_BOX_STATUS_CACHE: dict = {"at": 0.0, "port_down_since": 0.0, "data": None}
-
-
 def _overlay_box_status():
-    """浮窗「炉石盒子」运行状态行（2.5s 缓存，避免 500ms 轮询阻塞 UI）。"""
-    now = time.monotonic()
-    cached = _BOX_STATUS_CACHE.get("data")
-    if cached is not None and (now - float(_BOX_STATUS_CACHE.get("at") or 0.0)) < 2.5:
-        return cached
-    try:
-        dom_cfg = box_dom_settings()
-        enabled = bool(dom_cfg.get("enabled"))
-        dom_only = bool(dom_cfg.get("dom_only"))
-        port = int(dom_cfg.get("port") or 9222)
-        mode = "DOM" if (enabled and dom_only) else ("DOM+OCR" if enabled else "OCR")
-
-        from src.box_api import launcher as _box_launcher
-
-        procs = _box_launcher._box_processes()
-        running = bool(procs)
-        port_ok = bool(_box_launcher._port_alive(port, timeout=0.2)) if (running and enabled) else False
-
-        hung = False
-        reconnecting = False
-        if running and enabled and not port_ok:
-            down_since = float(_BOX_STATUS_CACHE.get("port_down_since") or 0.0)
-            if down_since <= 0.0:
-                down_since = now
-                _BOX_STATUS_CACHE["port_down_since"] = down_since
-            if (now - down_since) >= 15.0:
-                hung = True
-            else:
-                reconnecting = True
-        else:
-            _BOX_STATUS_CACHE["port_down_since"] = 0.0
-
-        fallback = False
-        try:
-            import FSM_action as _fsm_mod
-
-            flow = getattr(_fsm_mod, "recommendation_flow", None)
-            if flow is not None and getattr(flow, "box_ai", True) is False:
-                fallback = True
-        except Exception:
-            pass
-
-        data = {
-            "mode": mode,
-            "dom_enabled": enabled,
-            "running": running,
-            "port_ok": port_ok,
-            "hung": hung,
-            "reconnecting": reconnecting,
-            "fallback": fallback,
-        }
-        _BOX_STATUS_CACHE["at"] = now
-        _BOX_STATUS_CACHE["data"] = data
-        return data
-    except Exception:
+    if not uses_box_ai():
         return None
+    from src.box_api.health import box_health
+
+    state = box_health()
+    settings = box_dom_settings()
+    return {
+        "mode": ("DOM+OCR" if settings["ocr_fallback"] else "DOM") if settings["enabled"] else "OCR",
+        "dom_enabled": settings["enabled"],
+        "running": state != "missing",
+        "hung": state == "hung",
+    }
 
 
 def _overlay_liveness():
@@ -3610,7 +3764,7 @@ def _overlay_ocr_mode() -> str:
     """
     try:
         settings = box_dom_settings()
-        if bool(settings.get("enabled", False)) and bool(settings.get("dom_only", False)):
+        if uses_box_ai() and bool(settings.get("enabled", False)) and bool(settings.get("dom_only", False)):
             return "dom"
     except Exception:
         pass
@@ -5241,6 +5395,107 @@ def _resident_launch_hearthstone() -> bool:
         return False
 
 
+_RESIDENT_BOX_RECOVER_LOCK = threading.Lock()
+_RESIDENT_BOX_RECOVER_RUNNING = False
+
+
+def _resident_ensure_box_ready(*, force_restart: bool = False) -> tuple[bool, str]:
+    """Windows 盒子模式下常驻守护拉起/重连炉石盒子（macOS / HearthPilot 模式为空操作）。"""
+    if sys.platform != "win32" or not uses_box_ai():
+        return True, ""
+    try:
+        from src.box_api.health import box_health
+        from src.box_api.launcher import box_runtime_status, launch_box_for_mode
+    except Exception as exc:
+        return False, f"无法加载盒子启动模块：{exc}"
+
+    dom_cfg = box_dom_settings()
+    dom_enabled = bool(dom_cfg.get("enabled"))
+    port = int(dom_cfg.get("port") or 9222)
+    exe_path = str(dom_cfg.get("exe_path") or "").strip()
+
+    state = box_health(force=True)
+    status = box_runtime_status(port=port, exe=exe_path)
+    cdp_ok = (not dom_enabled) or bool(status.get("cdp_ready"))
+    if not force_restart and state == "running" and cdp_ok:
+        return True, ""
+
+    mode = "dom" if dom_enabled else "ocr"
+    _log(
+        "SYS",
+        f"常驻：炉石盒子状态异常（health={state}，mode={mode}，cdp={status.get('cdp_ready')}），"
+        "正在自动拉起/重启炉石盒子……",
+    )
+    res = launch_box_for_mode(
+        mode=mode,
+        port=port,
+        exe=exe_path,
+        restart_if_running=bool(force_restart or state == "hung" or (dom_enabled and not status.get("cdp_ready"))),
+        force_restart=bool(force_restart or state == "hung"),
+    )
+    if not (res or {}).get("ok"):
+        return False, str((res or {}).get("error") or (res or {}).get("message") or "启动炉石盒子失败")
+
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        if _resident_stop_reason():
+            return False, "收到停止/急停请求"
+        cur_state = box_health(force=True)
+        cur_st = box_runtime_status(port=port, exe=exe_path)
+        if cur_state == "running" and (not dom_enabled or bool(cur_st.get("cdp_ready"))):
+            _log("SYS", f"常驻：炉石盒子已恢复就绪（mode={mode}，port={port}）。")
+            return True, ""
+        time.sleep(0.5)
+    return False, f"炉石盒子拉起后仍未就绪（mode={mode}，port={port}）"
+
+
+def _resident_recover_box_async(box_reason: str) -> None:
+    """盒子在挂机期间闪退/无响应时，常驻守护后台自动重启盒子并恢复挂机。"""
+    global _RESIDENT_BOX_RECOVER_RUNNING
+    with _RESIDENT_BOX_RECOVER_LOCK:
+        if _RESIDENT_BOX_RECOVER_RUNNING:
+            return
+        _RESIDENT_BOX_RECOVER_RUNNING = True
+
+    def _worker():
+        global _RESIDENT_BOX_RECOVER_RUNNING
+        try:
+            _log("WARN", f"常驻：检测到炉石盒子掉线/无响应（{box_reason}），尝试自动重启盒子并恢复挂机……")
+            ok, err = _resident_ensure_box_ready(force_restart=True)
+            if not ok:
+                fail_count = _resident_note_recovery_failure("box_recover_failed", err)
+                _resident_alert(f"常驻盒子恢复失败（累计失败 {fail_count} 次）：{err}")
+                with CTRL.lock:
+                    CTRL.stopped_by = "box_unavailable"
+                    CTRL.last_error = err or box_reason
+                _resident_request_pause("box_unavailable")
+                return
+            if _resident_stop_reason() or not _resident_enabled():
+                _log("WARN", "常驻：盒子恢复期间收到停止或关闭守护请求，不再自动恢复挂机。")
+                return
+            started = api_start({"keep_score": True, "keep_schedule": True})
+            if not (started or {}).get("ok"):
+                msg = str((started or {}).get("error") or "未知原因")
+                fail_count = _resident_note_recovery_failure("box_restart_start_failed", msg)
+                _resident_alert(f"常驻盒子重启后恢复挂机失败（累计失败 {fail_count} 次）：{msg}")
+                with CTRL.lock:
+                    CTRL.stopped_by = "box_unavailable"
+                    CTRL.last_error = msg
+                _resident_request_pause("box_unavailable")
+                return
+            count = _resident_note_recovery_success("box_unavailable", "炉石盒子已重启并恢复挂机")
+            _log("SYS", f"✅ 常驻第 {count} 次恢复成功：炉石盒子已自动重启，自动化已恢复继续挂机。")
+        except Exception as exc:
+            hs_logging.log_exception("常驻盒子恢复异常", emit_fn=_log)
+            _resident_alert(f"常驻盒子恢复异常：{exc}")
+            _resident_request_pause("box_unavailable")
+        finally:
+            with _RESIDENT_BOX_RECOVER_LOCK:
+                _RESIDENT_BOX_RECOVER_RUNNING = False
+
+    threading.Thread(target=_worker, daemon=True, name="resident-box-recover").start()
+
+
 def _resident_start_after_ready(label: str) -> bool:
     """装配最后一步：启动自动化（失败告警且**不假装成功**）。"""
     stop = _resident_stop_reason()
@@ -5249,6 +5504,11 @@ def _resident_start_after_ready(label: str) -> bool:
         return False
     if not _resident_enabled():
         _log("WARN", f"{label}：守护已被关闭，本次不启动自动化。")
+        return False
+    box_ok, box_err = _resident_ensure_box_ready()
+    if not box_ok:
+        _log("ERROR", f"{label}：炉石盒子未就绪：{box_err}")
+        _resident_alert(f"{label}失败：炉石盒子未就绪（{box_err}）。")
         return False
     started = api_start({"keep_score": True, "keep_schedule": True})
     if not (started or {}).get("ok"):
@@ -6523,6 +6783,19 @@ def check_log_dir(path: str):
     return result
 
 
+def _win_window_process_name(hwnd: int) -> str:
+    try:
+        import psutil
+        import win32process
+
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if pid and pid > 0:
+            return str(psutil.Process(pid).name() or "").lower()
+    except Exception:
+        pass
+    return ""
+
+
 def _game_window_bounds():
     """Only show the overlay over the active game, including on a second monitor."""
     try:
@@ -6533,14 +6806,30 @@ def _game_window_bounds():
                 bar = macos._estimate_titlebar_height(win.left, win.top, win.width, win.height)
                 return dict(x=win.left, y=win.top + bar, width=win.width, height=win.height - bar)
         elif sys.platform == "win32":
+            import display_mapping
             import get_screen
             import win32gui
 
+            display_mapping.dpi_aware()
             hwnd = get_screen.get_HS_hwnd()
-            if hwnd and hwnd == win32gui.GetForegroundWindow():
+            if not hwnd or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+                return None
+            fg = win32gui.GetForegroundWindow()
+            allow = fg == hwnd
+            if not allow and fg:
+                try:
+                    fg_title = str(win32gui.GetWindowText(fg) or "")
+                except Exception:
+                    fg_title = ""
+                if fg_title == "炉石星舵 · 对局":
+                    allow = True
+                elif _win_window_process_name(fg) in ("hsang.exe", "hearthstone.exe"):
+                    allow = True
+            if allow:
                 x, y = win32gui.ClientToScreen(hwnd, (0, 0))
                 _, _, w, h = win32gui.GetClientRect(hwnd)
-                return dict(x=x, y=y, width=w, height=h)
+                if w > 0 and h > 0:
+                    return dict(x=int(x), y=int(y), width=int(w), height=int(h))
     except Exception:
         # A window can disappear between enumeration and fetching its bounds.
         return None
@@ -6667,10 +6956,12 @@ def status_snapshot():
         "box_fallback": box_fallback_info,
         # 盒子非 OCR 直读（R20）：调试端口直读覆盖层 DOM，跳过 OCR。
         "box_dom": box_dom_settings(),
+        # Windows 炉石盒子进程与 CDP 调试端口实时状态。
+        "box_status": _cached_box_status(),
         # 后台自动进化与每卡组教练配置。
         "auto_evolution": _auto_evolution_status(),
         # 盒子 9222 全局结构化信息摘要。
-        "box_context": _box_context_summary(),
+        "box_context": _cached_box_context_summary(),
         "selfcheck": selfcheck_summary(),
         "live_services": _live_services_snapshot(cfg, hotkey_ok),
         "permissions": _live_permissions_snapshot(),
@@ -6844,7 +7135,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/env/status":
                 self._json(api_env_status())
             elif path == "/api/box_context":
-                self._json({"ok": False, "error": "Windows 炉石盒子层已移除，当前使用内置 HearthPilot 引擎"})
+                self._json({"ok": True, **_box_context_summary()})
             else:
                 if not path.startswith("/api/") and FRONTEND_DIST_DIR.is_dir():
                     candidate = FRONTEND_DIST_DIR / path.lstrip("/")
@@ -6939,6 +7230,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_save_auto_evolution(body))
             elif path == "/api/box_dom":
                 self._json(api_save_box_dom(body))
+            elif path == "/api/box/launch":
+                self._json(api_launch_box(body))
+            elif path == "/api/hs_window/align":
+                self._json(api_align_hs_window(body))
             elif path == "/api/selfcheck":
                 self._json(api_selfcheck(force=True))
             elif path == "/api/env/install":
@@ -7018,7 +7313,10 @@ def _is_process_running_by_names(names: tuple[str, ...]) -> bool:
 def _live_services_snapshot(cfg: dict, hotkey_ok: bool) -> list[dict]:
     """实时检测游戏与核心相关服务是否已启动（带 1.2s 轻量缓存，专供首页实时展示未启动项）。"""
     now = time.monotonic()
-    if (now - float(_LIVE_SERVICES_CACHE["ts"])) < 1.2 and _LIVE_SERVICES_CACHE["items"]:
+    box_mode = uses_box_ai()
+    if (box_mode == _LIVE_SERVICES_CACHE.get("box_mode")
+            and (now - float(_LIVE_SERVICES_CACHE["ts"])) < 1.2
+            and _LIVE_SERVICES_CACHE["items"]):
         return list(_LIVE_SERVICES_CACHE["items"])
 
     # 1. Battle.net client
@@ -7044,7 +7342,7 @@ def _live_services_snapshot(cfg: dict, hotkey_ok: bool) -> list[dict]:
         hs_up = _is_process_running_by_names(("hearthstone", "炉石传说"))
 
     # 3. HearthPilot inference engine (cached 3.5s)
-    if (now - float(_LIVE_SERVICES_CACHE["pilot_ts"])) >= 3.5:
+    if not box_mode and (now - float(_LIVE_SERVICES_CACHE["pilot_ts"])) >= 3.5:
         try:
             from hslegend.adapters.hearthpilot.planner import probe_hearthpilot_environment
 
@@ -7058,8 +7356,8 @@ def _live_services_snapshot(cfg: dict, hotkey_ok: bool) -> list[dict]:
     pilot_up = bool(_LIVE_SERVICES_CACHE["pilot_ready"])
 
     # 4. Hearthstone Logs directory
-    raw_log_root = str((cfg or {}).get("log_root") or "/Applications/Hearthstone/Logs").strip()
-    logs_up = Path(raw_log_root).expanduser().is_dir()
+    raw_log_root = str((cfg or {}).get("log_root") or "").strip()
+    logs_up = bool(raw_log_root and Path(raw_log_root).expanduser().is_dir())
 
     items = [
         {
@@ -7097,6 +7395,31 @@ def _live_services_snapshot(cfg: dict, hotkey_ok: bool) -> list[dict]:
             ),
         },
     ]
+    if box_mode:
+        from src.box_api.health import box_health, box_health_error
+
+        state = box_health()
+        box_st = _cached_box_status()
+        dom_enabled = bool(box_dom_settings().get("enabled"))
+        items = [item for item in items if item["key"] != "hearthpilot"]
+        if state == "running":
+            if dom_enabled:
+                detail = (
+                    f"炉石盒子运行中（DOM 端口 {box_st['port']} 已就绪）"
+                    if box_st.get("cdp_ready")
+                    else f"炉石盒子运行中，但 DOM 端口 {box_st['port']} 未就绪（点「启动盒子」重启开启）"
+                )
+            else:
+                detail = "炉石盒子运行中（OCR 模式）"
+        else:
+            detail = box_health_error(state) or "炉石盒子未启动（请点「启动盒子」）"
+        items.append({
+            "key": "hsbox",
+            "label": "炉石盒子",
+            "running": state == "running" and (not dom_enabled or bool(box_st.get("cdp_ready"))),
+            "detail": detail,
+        })
+    _LIVE_SERVICES_CACHE["box_mode"] = box_mode
     _LIVE_SERVICES_CACHE["ts"] = now
     _LIVE_SERVICES_CACHE["items"] = items
     return list(items)
@@ -7222,6 +7545,7 @@ def api_env_install(body=None):
         mirror=mirror,
         force_sync=force_sync,
         force_rebuild_dotnet=force_rebuild,
+        include_pilot=not bool(body.get("box_only")),
         log_callback=lambda line: _log("SYS", f"[环境准备] {line}"),
     )
     if not started:
@@ -7384,13 +7708,20 @@ def _terminate_child_inference_processes() -> None:
 
         me = psutil.Process(os.getpid())
         children = []
+        skip_exes = {
+            "hearthstone.exe",
+            "hearthstone",
+            "battle.net.exe",
+            "battle.net",
+            "hsang.exe",
+            "hsang",
+        }
         for ch in me.children(recursive=True):
             try:
-                cname = (ch.name() or "").lower()
-                cmdline = " ".join(ch.cmdline() or ()).lower()
+                cname = (ch.name() or "").strip().lower()
             except Exception:
-                cname, cmdline = "", ""
-            if any(skip in cname or skip in cmdline for skip in ("hearthstone", "battle.net")):
+                cname = ""
+            if cname in skip_exes:
                 continue
             children.append(ch)
         for ch in children:
@@ -7439,6 +7770,10 @@ def _self_shutdown(keep_intent: bool = False) -> None:
             )
         except Exception:
             pass
+    try:
+        _stop_calibration()
+    except Exception:
+        pass
     _terminate_child_inference_processes()
     _restore_game_window_opacity_on_exit()
     _clear_port_file()
@@ -7553,8 +7888,14 @@ def main():
     global _SERVER_STARTED_AT
     os.chdir(ROOT)
     _SERVER_STARTED_AT = time.time()
-    # 在任何后台线程启动前单线程预导入 pywin32（仅 Windows）。
+    # 在任何后台线程启动前单线程预导入 pywin32 并声明 Per-Monitor DPI 感知（仅 Windows）。
     if sys.platform == "win32":
+        try:
+            import display_mapping
+
+            display_mapping.dpi_aware()
+        except Exception:
+            pass
         for _mod in (
             "pywintypes",
             "pythoncom",
@@ -7671,11 +8012,6 @@ def main():
             _apply_game_window_opacity_on_start()
         except Exception as exc:
             _log("WARN", f"应用窗口透明度失败：{exc}")
-        if sys.platform != "darwin":
-            try:
-                _startup_box_check()
-            except Exception as exc:
-                _log("WARN", f"检查盒子失败：{exc}")
         try:
             _boot_resume_schedule()
         except Exception as exc:

@@ -294,6 +294,15 @@ def _resident_recover_worker_impl(ui, cfg: dict, reason: str) -> bool:
             ui._resident_disable()
             ui._restart_finish("cancelled", False, "守护已关闭")
             return False
+        box_ok, box_err = ui._resident_ensure_box_ready()
+        if not box_ok:
+            fail_count = ui._resident_note_recovery_failure("box_not_ready", box_err)
+            ui._resident_alert(
+                f"常驻恢复失败（累计失败 {fail_count} 次）：炉石盒子未就绪：{box_err}"
+            )
+            ui._resident_finish_recovery(False)
+            ui._restart_finish("recover_failed", False, f"常驻恢复：炉石盒子未就绪（{box_err}）")
+            return False
         started = ui.api_start({"keep_score": True, "keep_schedule": True})
         if not (started or {}).get("ok"):
             message = (started or {}).get("error") or "未知原因"

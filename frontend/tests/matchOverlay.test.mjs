@@ -19,7 +19,11 @@ test('a dispatched click needs game confirmation and a retry is a separate attem
 });
 
 test('discard old matches, keep arrows inside targets and suppress suggestions on opponent turn', () => {
-  const logs = [{ ...log('[执行] 已过期'), match_id: 'old' }, log(route)];
+  const logs = [
+    { ...log('[执行] 已过期'), match_id: 'old' },
+    log(route),
+    log('[推荐] 打出8号位盛宴之角 最佳评分 41.30'),
+  ];
   const view = matchView(status, logs);
   assert.equal(view.operations.length, 0);
   assert.deepEqual(view.plan.steps, ['打出「盛宴之角」', '迅猛龙 → 德雷阿佳丝']);
@@ -36,4 +40,29 @@ test('read-only choices come from live advice even with an empty log buffer', ()
   assert.equal(view.operations.length, 0);
   assert.equal(view.automatic, false);
   assert.equal(matchView({ ...advisor, in_game: false }, []), null);
+});
+
+test('box DOM and OCR modes populate overlay recommendations, deck labels, and dock right', () => {
+  const boxDomStatus = {
+    ...status,
+    strategy: { key: 'hsbox' },
+    box_dom: { enabled: true },
+  };
+  const boxLogs = [
+    log('[推荐] 打出2号位随从「机械跃迁者」'),
+    log('[执行] 打出2号位随从「机械跃迁者」'),
+    log('执行结果：已执行手牌：机械跃迁者'),
+  ];
+  const domView = matchView(boxDomStatus, boxLogs);
+  assert.equal(domView.deck, '盒子 DOM');
+  assert.equal(domView.dockRight, true);
+  assert.deepEqual(domView.plan.steps, ['打出2号位随从「机械跃迁者」']);
+  assert.equal(domView.operations.length, 1);
+  assert.equal(domView.operations[0].result, '成功');
+
+  const boxOcrStatus = { ...boxDomStatus, box_dom: { enabled: false } };
+  const ocrView = matchView(boxOcrStatus, [log('[推荐] 原文：结束回合')]);
+  assert.equal(ocrView.deck, '盒子 OCR');
+  assert.equal(ocrView.dockRight, true);
+  assert.deepEqual(ocrView.plan.steps, ['结束回合']);
 });

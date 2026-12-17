@@ -79,7 +79,7 @@ DECK_SELECT_TITLE_COLOR = "#e88ab0"
 DECK_GRID_COLOR = "#8fd3e8"
 # 换牌阶段专用的推荐面板区域：比回合推荐大，能框住最多 4 条留牌建议。
 # 必须与 config.RecommendationConfig.mulligan_recommendation_roi 的默认值一致。
-MULLIGAN_RECOMMENDATION_REGION = (7, 200, 278, 970)
+MULLIGAN_RECOMMENDATION_REGION = (7, 92, 278, 860)
 MULLIGAN_RECOMMENDATION_COLOR = "#b6e05a"
 # 战斗界面右侧「结束回合」按钮。回合开始后只有它出现，才说明动画和结算都结束，
 # 可以开始读取推荐/出牌；「对手回合」同位置出现时不能误判。框可校准。
@@ -170,7 +170,7 @@ BATTLE_TARGET_BOX = {key: mode_point_box(point)
 CALIBRATION_TARGETS = (
     {"key": "recommendation", "config_key": "recommendation_roi",
      "label": "盒子推荐面板", "short": "推荐面板", "color": "#63c76f",
-     "default": (7, 200, 202, 500),
+     "default": (7, 92, 202, 492),
      "hint": "把盒子的「打法参考A」面板框进绿框"},
     {"key": "mulligan_recommendation",
      "config_key": "mulligan_recommendation_roi",
@@ -510,8 +510,14 @@ def _default_screen_metrics() -> tuple[int, int, int]:
 
 
 def _default_panel_detector(crop) -> bool:
-    """盒子面板已移除；保持签名兼容，始终返回 False。"""
-    return False
+    """复用 DesktopCapture 的面板可见性判定（暗红顶栏 + 像素方差）。"""
+    try:
+        import numpy as np
+        from src.capture.desktop_capture import DesktopCapture
+        pixels = np.ascontiguousarray(np.asarray(crop.convert("RGB"))[:, :, ::-1])
+        return bool(DesktopCapture._panel_is_visible(pixels))
+    except Exception:
+        return False
 
 
 _FONT_CACHE: dict[int, object] = {}

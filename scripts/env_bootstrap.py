@@ -349,27 +349,31 @@ def _check_venv_packages(
         )
 
     pilot_mods = _parse_pilot_required_imports(project_root)
+    op_mods = ["cv2", "PIL", "psutil", "requests", "skimage"]
+    if IS_WIN:
+        op_mods += ["win32gui", "keyboard", "setuptools", "paddle", "paddleocr"]
     check_code = (
-        "import json, sys\n"
-        "op_missing = []\n"
-        "for m in ['cv2', 'PIL', 'psutil', 'requests', 'skimage']:\n"
-        "    try:\n"
-        "        __import__(m)\n"
-        "    except Exception:\n"
-        "        op_missing.append(m)\n"
+        "import importlib.metadata, importlib.util, json, sys\n"
         f"pilot_mods = {pilot_mods!r}\n"
-        "pilot_missing = []\n"
-        "for m in pilot_mods:\n"
+        f"op_mods = {op_mods!r}\n"
+        "def _has_mod(name):\n"
         "    try:\n"
-        "        __import__(m)\n"
+        "        return importlib.util.find_spec(name) is not None\n"
         "    except Exception:\n"
-        "        pilot_missing.append(m)\n"
+        "        return False\n"
+        "pilot_missing = [m for m in pilot_mods if not _has_mod(m)]\n"
+        "op_missing = [m for m in op_mods if not _has_mod(m)]\n"
         "torch_info = ''\n"
         "if 'torch' not in pilot_missing:\n"
-        "    import torch, numpy\n"
-        "    dev = 'MPS' if getattr(torch.backends, 'mps', None) and torch.backends.mps.is_available() "
-        "else ('CUDA' if torch.cuda.is_available() else 'CPU')\n"
-        "    torch_info = f'PyTorch {torch.__version__} ({dev}) · NumPy {numpy.__version__}'\n"
+        "    try:\n"
+        "        tv = importlib.metadata.version('torch')\n"
+        "    except Exception:\n"
+        "        tv = 'installed'\n"
+        "    try:\n"
+        "        nv = importlib.metadata.version('numpy')\n"
+        "    except Exception:\n"
+        "        nv = 'installed'\n"
+        "    torch_info = f'PyTorch {tv} · NumPy {nv}'\n"
         "print(json.dumps({"
         "'py': sys.version.split()[0], "
         "'op_missing': op_missing, "
@@ -382,6 +386,7 @@ def _check_venv_packages(
             [str(venv_py), "-c", check_code],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
             env=env,
         )
@@ -515,18 +520,28 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
         },
     ]
 
-    ready = bool(op_py_ok and pilot_py_ok and dotnet_rt_ok and dll_ok and ckpt_ok)
+    pilot_ready = bool(op_py_ok and pilot_py_ok and dotnet_rt_ok and dll_ok and ckpt_ok)
+    ready = bool(op_py_ok) if IS_WIN else pilot_ready
+    if IS_WIN:
+        for component in components:
+            if component["key"] in ("pilot_python", "dotnet", "simulator", "checkpoint"):
+                component["optional"] = True
+            elif component["key"] == "uv" and op_py_ok:
+                component["optional"] = True
     missing_labels = [c["label"] for c in components if not c["ready"] and not c.get("optional")]
 
     return {
         "ok": True,
         "ready": ready,
+        "pilot_ready": pilot_ready,
         "project_root": str(root),
         "default_mirror": "tuna",
         "mirrors": mirror_options(),
         "components": components,
         "summary": (
             "操作层与 HearthPilot 推理层全部运行依赖已就绪，可直接开始挂机"
+            if pilot_ready
+            else "Windows 盒子运行环境已就绪，可按需安装 HearthPilot"
             if ready
             else f"初次使用待配置 {len(missing_labels)} 项依赖：{'、'.join(missing_labels)}"
         ),
@@ -647,20 +662,18 @@ def _sync_python_environments(
     mirror_cfg: dict[str, Any],
     env: dict[str, str],
     emit: Callable[[str], None],
+    include_pilot: bool = True,
 ) -> None:
     emit(f"[2/6] 正在通过 {mirror_cfg['label']} 同步操作层 Python 3.12 虚拟环境 (pyproject.toml)…")
     sync_env = dict(env)
     sync_env["UV_DEFAULT_INDEX"] = mirror_cfg["pypi_index"]
     sync_env["PIP_INDEX_URL"] = mirror_cfg["pypi_index"]
+    groups = ["--group", "pilot"] if IS_WIN and include_pilot else []
+    if IS_WIN and not include_pilot:
+        groups += ["--inexact"]  # Preserve an existing HearthPilot installation.
+    index_args = ["--frozen"] if IS_WIN else ["--default-index", mirror_cfg["pypi_index"]]
     rc = _stream_command(
-        [
-            uv_bin,
-            "sync",
-            "--python",
-            "3.12",
-            "--default-index",
-            mirror_cfg["pypi_index"],
-        ],
+        [uv_bin, "sync", "--python", "3.12", *index_args, *groups],
         cwd=project_root,
         env=sync_env,
         emit=emit,
@@ -669,8 +682,14 @@ def _sync_python_environments(
         emit("[2/6] 当前镜像源部分包拉取异常，正在自动回退至官方 PyPI 源补齐…")
         fallback_env = dict(env)
         fallback_env["UV_DEFAULT_INDEX"] = MIRROR_SOURCES["official"]["pypi_index"]
+        fallback_env["PIP_INDEX_URL"] = MIRROR_SOURCES["official"]["pypi_index"]
+        fallback_cmd = (
+            [uv_bin, "sync", "--python", "3.12", *index_args, *groups]
+            if IS_WIN
+            else [uv_bin, "sync", "--python", "3.12"]
+        )
         rc = _stream_command(
-            [uv_bin, "sync", "--python", "3.12"],
+            fallback_cmd,
             cwd=project_root,
             env=fallback_env,
             emit=emit,
@@ -681,7 +700,7 @@ def _sync_python_environments(
     # Explicitly install HearthPilot's own requirements.txt into the same .venv!
     pilot_req = project_root / "hearthpilot" / "requirements.txt"
     venv_py = find_venv_python(project_root)
-    if pilot_req.is_file() and venv_py is not None:
+    if include_pilot and not IS_WIN and pilot_req.is_file() and venv_py is not None:
         emit(f"[2/6] 正在同步 HearthPilot 推理层 Python 依赖 ({pilot_req.relative_to(project_root)})…")
         rc_pilot = _stream_command(
             [
@@ -1005,6 +1024,7 @@ def run_bootstrap_install(
     mirror: str = "tuna",
     force_sync: bool = False,
     force_rebuild_dotnet: bool = False,
+    include_pilot: bool = True,
     emit: Optional[Callable[[str], None]] = None,
 ) -> dict[str, Any]:
     root = Path(project_root or _default_repo_root()).resolve()
@@ -1012,7 +1032,9 @@ def run_bootstrap_install(
     mirror_cfg = MIRROR_SOURCES[mirror_key]
     log_fn = emit or (lambda msg: print(msg, flush=True))
 
-    log_fn(f"=== 开始配置 HearthStoneHelm + HearthPilot 全套运行环境（镜像源：{mirror_cfg['label']}）===")
+    include_pilot = include_pilot or not IS_WIN
+    target = "HearthStoneHelm + HearthPilot" if include_pilot else "Windows 盒子模式"
+    log_fn(f"=== 开始配置 {target}（镜像源：{mirror_cfg['label']}）===")
     env = _augmented_env()
 
     uv_bin = _install_uv_if_missing(
@@ -1025,16 +1047,21 @@ def run_bootstrap_install(
 
     venv_py = find_venv_python(root)
     op_ok, pilot_ok, op_detail, pilot_detail = _check_venv_packages(root, venv_py, env)
-    if not op_ok or not pilot_ok or force_sync:
+    if not op_ok or (include_pilot and not pilot_ok) or force_sync:
         _sync_python_environments(
             uv_bin=uv_bin,
             project_root=root,
             mirror_cfg=mirror_cfg,
             env=env,
             emit=log_fn,
+            include_pilot=include_pilot,
         )
     else:
         log_fn(f"[2/6] 操作层与 HearthPilot Python 环境已就绪：{op_detail} | {pilot_detail}")
+
+    if not include_pilot:
+        _provision_hearthstone_log_config(project_root=root, env=env, emit=log_fn)
+        return probe_environment(root)
 
     exp_dll = root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
     need_sdk = force_rebuild_dotnet or (not exp_dll.is_file())
@@ -1069,7 +1096,7 @@ def run_bootstrap_install(
     )
 
     final_status = probe_environment(root)
-    if final_status["ready"]:
+    if final_status["pilot_ready"]:
         log_fn("=== 操作层与 HearthPilot 推理层全部配置完成，HearthStoneHelm 已就绪！===")
     else:
         log_fn(f"=== 环境配置结束，当前状态：{final_status['summary']} ===")
@@ -1082,24 +1109,47 @@ class EnvInstallManager:
     def __init__(self, project_root: Path) -> None:
         self._root = project_root
         self._lock = threading.Lock()
+        self._probe_lock = threading.Lock()
         self._running = False
         self._mirror = "tuna"
         self._logs: list[str] = []
         self._last_error: Optional[str] = None
         self._started_at: Optional[float] = None
         self._finished_at: Optional[float] = None
+        self._last_env: Optional[dict[str, Any]] = None
+        self._last_probe_at: float = 0.0
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, *, force_probe: bool = False) -> dict[str, Any]:
         with self._lock:
+            running = self._running
+            cached = dict(self._last_env) if self._last_env is not None else None
+            last_probe_at = self._last_probe_at
             task = {
-                "running": self._running,
+                "running": running,
                 "mirror": self._mirror,
                 "logs": list(self._logs[-300:]),
                 "last_error": self._last_error,
                 "started_at": self._started_at,
                 "finished_at": self._finished_at,
             }
-        env = probe_environment(self._root)
+        # Avoid spawning probe subprocesses against .venv while uv sync is mutating files.
+        if running and cached is not None and not force_probe:
+            cached["installer"] = task
+            return cached
+        now = time.monotonic()
+        if not force_probe and cached is not None and (now - last_probe_at) < 2.0:
+            cached["installer"] = task
+            return cached
+        with self._probe_lock:
+            with self._lock:
+                if not force_probe and self._last_env is not None and (time.monotonic() - self._last_probe_at) < 2.0:
+                    env = dict(self._last_env)
+                    env["installer"] = task
+                    return env
+            env = probe_environment(self._root)
+            with self._lock:
+                self._last_env = dict(env)
+                self._last_probe_at = time.monotonic()
         env["installer"] = task
         return env
 
@@ -1109,6 +1159,7 @@ class EnvInstallManager:
         mirror: str = "tuna",
         force_sync: bool = True,
         force_rebuild_dotnet: bool = False,
+        include_pilot: bool = True,
         log_callback: Optional[Callable[[str], None]] = None,
     ) -> tuple[bool, str]:
         m_key = normalize_mirror(mirror)
@@ -1142,6 +1193,7 @@ class EnvInstallManager:
                     mirror=m_key,
                     force_sync=force_sync,
                     force_rebuild_dotnet=force_rebuild_dotnet,
+                    include_pilot=include_pilot,
                     emit=_emit,
                 )
             except Exception as exc:
@@ -1150,12 +1202,19 @@ class EnvInstallManager:
                 with self._lock:
                     self._last_error = err_msg
             finally:
+                try:
+                    refreshed = probe_environment(self._root)
+                except Exception:
+                    refreshed = None
                 with self._lock:
+                    if refreshed is not None:
+                        self._last_env = dict(refreshed)
+                        self._last_probe_at = time.monotonic()
                     self._running = False
                     self._finished_at = time.time()
 
         threading.Thread(target=_worker, name="hs-env-bootstrap", daemon=True).start()
-        return True, f"已启动操作层 + HearthPilot 一键环境下载与配置（镜像源：{MIRROR_SOURCES[m_key]['label']}）"
+        return True, f"已启动环境下载与配置（镜像源：{MIRROR_SOURCES[m_key]['label']}）"
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1170,6 +1229,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--force-sync", action="store_true", help="Force re-run uv sync & hearthpilot requirements")
     parser.add_argument("--force-rebuild", action="store_true", help="Force dotnet build Experiment.csproj")
     parser.add_argument("--project-root", default="", help="Explicit project root directory")
+    parser.add_argument("--box-only", action="store_true", help="Install only the Windows box runtime")
     args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve() if args.project_root else _default_repo_root()
@@ -1183,8 +1243,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             mirror=args.mirror,
             force_sync=args.force_sync,
             force_rebuild_dotnet=args.force_rebuild,
+            include_pilot=not args.box_only,
         )
-        return 0 if st.get("ready") else 1
+        return 0 if st.get("ready" if IS_WIN and args.box_only else "pilot_ready") else 1
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
         return 1

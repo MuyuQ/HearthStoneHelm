@@ -1,16 +1,15 @@
 <div align="center">
   <img src="frontend/public/logo.png" alt="HearthStoneHelm Logo" width="112" height="112" />
   <h1>HearthStoneHelm · 炉石星舵</h1>
-  <p><strong>面向 Apple Silicon（M 系列芯片）macOS 的《炉石传说》神经搜索决策与智能自动化桌面客户端（Windows 版本后续支持）</strong></p>
+  <p><strong>面向 macOS Apple Silicon 和 Windows x64 的《炉石传说》决策与桌面客户端</strong></p>
   <p><strong>简体中文</strong> · <a href="README_EN.md">English</a></p>
   <p>
     <a href="https://github.com/xingbofeng/HearthStoneHelm/releases/latest"><img src="https://img.shields.io/github/v/release/xingbofeng/HearthStoneHelm?display_name=tag&label=Latest%20Release&color=16a34a" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Standard%20Ladder-Legend%20Proven%20%E5%B7%B2%E4%B8%8A%E4%BC%A0%E8%AF%B4-f59e0b" alt="Standard Ladder: Legend Proven" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0" /></a>
-    <img src="https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20M--Series)-0f172a" alt="Platform: macOS Apple Silicon" />
-    <img src="https://img.shields.io/badge/Windows-Planned%20(Roadmap)-64748b" alt="Windows: Planned" />
+    <img src="https://img.shields.io/badge/Platform-macOS%20arm64%20%26%20Windows%20x64-0f172a" alt="Platform: macOS arm64 & Windows x64" />
     <img src="https://img.shields.io/badge/Desktop-Electron%2034%20%2B%20Ant%20Design%205-2563eb" alt="Electron + Ant Design 5" />
-    <img src="https://img.shields.io/badge/Engine-.NET%2010%20%2B%20PyTorch%20MPS-ea580c" alt="HearthPilot Engine" />
+    <img src="https://img.shields.io/badge/Engine-HearthPilot%20%2B%20Box%20DOM%2FOCR-ea580c" alt="HearthPilot + Box DOM/OCR" />
   </p>
   <p>
     <a href="https://github.com/xingbofeng/HearthStoneHelm/releases/latest"><strong>⬇️ 下载最新版客户端（GitHub Releases）</strong></a>
@@ -32,11 +31,11 @@
 
 ## 项目介绍
 
-**HearthStoneHelm（炉石星舵）** 是一个将 **离线神经网络蒙特卡洛/束搜索推理层（HearthPilot）** 与 **高可靠实战状态机操作层（HSLegendArriver 原生移植与重构版）** 深度融合、同时保持**架构严格解耦**的《炉石传说》桌面客户端。当前版本专为 **Apple Silicon（M 系列芯片）macOS** 深度打造，**已通过全程真机标准天梯自动挂机实战成功打上传说段位**（并在传说分段完成多套主流与古神/拼装/发现/回溯卡组连续实测）；底层架构已预留跨平台系统抽象层，**Windows 版本将在后续迭代中支持**。
+**HearthStoneHelm（炉石星舵）** 是一个将 **离线神经网络蒙特卡洛/束搜索推理层（HearthPilot）** 与 **高可靠实战状态机操作层（HSLegendArriver 原生移植与重构版）** 深度融合、同时保持**架构严格解耦**的双端《炉石传说》桌面客户端。现已完整支持 **macOS Apple Silicon（`arm64`）** 与 **Windows 10 / 11（`x64`）** 双平台，**双端均已通过标准天梯传说分段连续实机实战验证**；其中 Windows 端同时支持 **HearthPilot 本地模型**、**炉石盒子 DOM（9222 直读）** 与 **炉石盒子 OCR** 三种决策模式一键切换。
 
-相比依赖第三方 Windows 浮窗与 OCR 识字的传统方案，**HearthStoneHelm** 直接解析官方 `Power.log` / `Decks.log`，驱动 `.NET 10` 高速离线模拟器（`FasterStone`）与 `PyTorch` 策略-估值网络（原生启用 Apple Silicon `Metal MPS` GPU 加速），并通过标准化的 `DecisionEnginePort` 接口契约驱动原生操作层：
+**HearthStoneHelm** 在 HearthPilot 模式下直接解析官方 `Power.log` / `Decks.log`，驱动 `.NET 10` 高速离线模拟器（`FasterStone`）与 `PyTorch` 策略-估值网络（macOS 启用 Apple Silicon `Metal MPS` 加速，Windows 支持 CPU/CUDA），在 Windows 盒子模式下完整承接上游 `HSLegendArriver` 的盒子直读 / OCR、区域校验校准与掉线守护能力，并通过标准化的 `DecisionEnginePort` 接口契约驱动原生操作层：
 
-- **双模式作战（全自动挂机 / 只读 AI 提示浮窗）**：既可一键 **「开始挂机」** 全自动接管匹配、换牌、出牌与结算，也可切换 **「开启 AI 提示」** 纯只读模式，在炉石窗口左上角棋盘外安全区悬浮展示实时推荐打法、预估胜率与对局日志，绝不遮挡敌方满场随从。
+- **双端自适应浮窗（全自动挂机 / 只读 AI 提示）**：既可一键 **「开始挂机」** 全自动接管匹配、换牌、出牌与结算，也可切换 **「开启 AI 提示」** 纯只读模式。HearthPilot 模式下浮窗停靠在游戏左上角棋盘外安全区；Windows 盒子模式下自动停靠右上角，绝不遮挡左侧盒子推荐面板与场上随从。
 - **开箱即用的桌面客户端与首次运行自动环境引导**：基于 **Electron + React 18 + Ant Design 5** 构建，支持亮色 / 暗色 / 跟随系统外观持久化切换（`Ctrl + Shift + L`）。首次启动自动在应用内检测操作层、HearthPilot 依赖与系统权限（缺失时自动跳转独立分步初始化向导），支持**清华大学 TUNA**、**中科大 USTC** 与**官方源**一键自动下载配置。
 - **52 套标准天梯训练模型即选即用**：内置 `37.2.2` 版本 52 套主流标准卡组策略配置（支持一键复制套牌代码），自动归一化全职业异画英雄皮肤卡组码，实时展示完整回合推演动作链、备选分支与 AI 胜率评估。
 - **完整保留并加固实战机制热修**：全量支持四大古神（克苏恩 / 恩佐斯 / 亚煞极 / 尤格-萨隆 40s 静默窗）四技能面板、13 张黑帝国 `2×2` 拼装面板、发现/抉择、**回溯时间线（基于神经网络胜率评估自动决策「维持/回溯」并完整同步 `GAME_RESET` 状态）**、指向型地标、手牌目标与术士裂隙、双侧敌方半场投放、风怒/超级风怒连击及 11–12 张手牌扇形坐标。
@@ -60,7 +59,29 @@
 | :--- | :--- | :--- |
 | **macOS · Apple Silicon（M1 / M2 / M3 / M4，`arm64`）** | **✅ 已完整支持（实机验证）** | **当前正式支持平台**（建议 macOS 13 Ventura 及以上）。原生提供 `arm64` 客户端安装包、PyTorch `Metal MPS` GPU 加速推理、Quartz `CGWindowList` / `CGEvent` 原生输入与 `16:9` 居中坐标映射、Apple `Vision.framework` 视觉识别及战网断线/热更自愈。 |
 | **macOS · Intel（`x86_64`）** | **⚠️ 未针对性适配与实测** | 缺少 Apple Silicon `MPS` 神经网络硬件加速（仅能退回 `CPU` 推理）且未提供 `x64` 预构建包，强烈建议使用 **M 系列芯片 Mac** 运行。 |
-| **Windows 10 / 11（`x64`，CUDA / CPU）** | **🚧 规划中（后续版本支持）** | 架构已预留跨平台系统适配层（`Win32` 窗口与输入驱动接口、双平台热键映射、多平台环境引导与 Electron Windows 构建配置），将在后续完成 Windows 客户端完整真机联调后正式开放支持。 |
+| **Windows 10 / 11（`x64`）** | **✅ 已完整支持（标准天梯实机验证）** | **正式支持平台**。安装包与便携版均内嵌 **`requireAdministrator`** 提权清单，双击自动弹出 UAC 以管理员身份运行；作战中枢支持 **HearthPilot / 盒子 DOM（9222 直读）/ 盒子 OCR** 三模式下拉切换，提供一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」、盒子掉线/无响应自动重拉守护、右上角防遮挡浮窗及完整拟人化交互（开局「你好」表情、棋盘彩蛋、扫手牌与随从端详）。 |
+
+### Windows 快速开始
+
+1. **下载安装包**：前往 [GitHub Latest Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) 下载 `HearthStoneHelm-Setup-*-win-x64.exe`（标准安装版）或 `HearthStoneHelm-Portable-*-win-x64.exe`（绿色便携版），双击后在 UAC 弹窗点击「是」以管理员身份启动（确保鼠标点击、全局急停 `Ctrl + Q` 与一键拉起炉石盒子全部正常生效）。
+2. **首次环境向导**：在初始化向导中按需选择 **「仅安装盒子模式」**（轻量快速，无需 `.NET 10` / `PyTorch`）或 **「安装完整 HearthPilot 环境」**（支持清华 TUNA / 中科大 USTC / 官方源）。
+3. **选择决策模式**：
+   - **盒子 DOM（推荐 · 端口 `9222`）**：点击 **「启动盒子」** 一键带 `--remote-debugging-port=9222` 拉起网易炉石传说盒子，直接读取 CEF DOM 推荐文本（毫秒级、免 OCR）；支持 **「对齐 1920×1080」** 与 **「校验区域」**。
+   - **盒子 OCR**：通过 PaddleOCR 读取左侧盒子「打法参考A」面板，内置 **「校验区域」**（实机暗红标题栏检测 + 16 项区域预览图）与 **「校准推荐区域」**（屏幕拖框校准，支持 4K / 150% DPI）。
+   - **HearthPilot 本地模型**：直接读取 `Power.log` 本地推理，无需炉石盒子，支持自动操作与只读 AI 提示浮窗（默认 CPU，已有可用 CUDA 版 PyTorch 时可在「定时与系统」切换）。
+4. **盒子掉线守护**：在「定时与系统」开启常驻守护后，若盒子在挂机期间闪退、无响应或 `9222` 调试端口断开，系统会自动终止异常进程、按当前模式重拉盒子并续跑挂机。
+
+从源码启动与本地构建（Python 3.12 + pnpm 8）：
+
+```powershell
+py -3.12 scripts/env_bootstrap.py --box-only --mirror tuna  # 需要 HearthPilot 时去掉 --box-only
+pnpm --dir frontend install --frozen-lockfile
+pnpm --dir desktop install --frozen-lockfile
+pnpm --dir desktop run build:web
+pnpm --dir desktop start
+```
+
+Windows 安装包由 `make release-win`（或 `pnpm --dir desktop run dist:win`）生成；本地无符号链接权限时使用 `make build-win-local`（或 `pnpm --dir desktop run dist:win:local`），均会自动通过 `afterPack.cjs` 注入并校验 `requireAdministrator` 清单。
 
 ---
 
@@ -68,7 +89,7 @@
 
 ### 1. 初次使用环境准备（支持自动下载与界面一键配置）
 
-本项目同时依赖 **操作层 Python 环境** 与 **HearthPilot 策略推理层环境**。你**无需手动逐个折腾环境**——初次打开桌面客户端时，若检测到任一组件缺失，React 主界面会自动弹出 **「运行环境准备向导」**（8 秒倒计时自动安装，也可在主界面顶栏 **「环境向导」** 或 **「定时与系统」** 页随时点击 **「一键自动下载并配置全部环境」**）：
+HearthPilot 模式依赖 **操作层 Python 环境** 与 **HearthPilot 策略推理层环境**。你**无需手动逐个折腾环境**——初次打开桌面客户端时，若检测到任一组件缺失，React 主界面会自动弹出 **「运行环境准备向导」**（8 秒倒计时自动安装，也可在主界面顶栏 **「环境向导」** 或 **「定时与系统」** 页随时点击 **「一键自动下载并配置全部环境」**）：
 
 | 自动检测与安装组件 | 所属层级 | 自动完成内容 |
 | :--- | :--- | :--- |
@@ -104,9 +125,11 @@ python3 scripts/env_bootstrap.py --mirror official
 
 ### 2. 启动与日常使用
 
-#### 方式一：直接下载桌面客户端安装包（推荐 · Apple Silicon macOS）
+#### 方式一：直接下载桌面客户端安装包（推荐 · macOS & Windows 双端）
 
-- **前往 [GitHub Latest Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) 下载最新版安装包**：下载 `HearthStoneHelm-*-arm64.dmg`（或 `*-arm64-mac.zip`），打开后将 **炉石星舵（`HearthStoneHelm.app`）** 拖入 `/Applications` 双击运行即可（内置首次运行引导，自动完成权限与依赖准备）。
+- **前往 [GitHub Latest Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) 下载最新版安装包**：
+  - **macOS Apple Silicon**：下载 `HearthStoneHelm-*-arm64.dmg`（或 `*-arm64-mac.zip`），打开后将 **炉石星舵（`HearthStoneHelm.app`）** 拖入 `/Applications` 双击运行即可；
+  - **Windows 10 / 11（x64）**：下载 `HearthStoneHelm-Setup-*-win-x64.exe`（安装版）或 `HearthStoneHelm-Portable-*-win-x64.exe`（便携版），双击并在 UAC 弹窗点击「是」以管理员身份启动。
 - **源码直接启动客户端**：
   ```bash
   pnpm --dir desktop start
@@ -174,7 +197,7 @@ uv run python scripts/update_pilot.py sync-upstream https://github.com/AmazingAm
 1. **桌面交互壳层（`desktop/` + `frontend/`）**：Electron 宿主与 React + Ant Design 5 双主题控制台，负责套牌选择与卡组码一键复制、实时决策链可视化、参数配置、多镜像源一键环境引导以及 `:8765` 后台进程树启停托管。
 2. **策略推理层（`hearthpilot/` + `HearthPilotPlanner`）**：增量解析 `Power.log` 与 `Decks.log`，通过 `.NET 10 FasterStone` 离线模拟器枚举合法动作并执行 Gumbel / Beam EV 搜索，结合 `PyTorch` 策略估值网络输出最优动作序列、留牌方案、回溯时间线胜率评估与实时胜率。
 3. **解耦接口契约与状态机操作层（`DecisionEnginePort` → `OperationLayer` / `FSM_action`）**：仅通过纯数据契约 `ProposedAction` / `SlotRef` 衔接推理层与操作层；操作层不耦合任何 PyTorch 或 .NET 代码，专注对局状态机流转、日志后置校验、特殊卡牌机制热修、真人化轨迹与常驻看门狗。
-4. **跨平台系统适配层（`arriver/src/hslegend/adapters/platform/`）**：当前完整实现 Apple Silicon macOS 原生驱动（Quartz `CGWindowList`、`CGEvent` 原生拖拽、`16:9` 居中窗口映射、`mss` Retina 抓图、Apple `Vision.framework` 视觉识别、战网自动重连与热更重启），并预留 Windows `Win32` 驱动接口以供后续版本无缝扩展。
+4. **跨平台系统适配层（`arriver/src/hslegend/adapters/platform/`）**：当前完整实现 Apple Silicon macOS 原生驱动（Quartz `CGWindowList`、`CGEvent` 原生拖拽、`16:9` 居中窗口映射、`mss` Retina 抓图、Apple `Vision.framework` 视觉识别、战网自动重连与热更重启），Windows 使用 Win32 窗口和输入驱动。
 
 ---
 
@@ -192,8 +215,8 @@ HearthStoneHelm/
 │
 ├── desktop/                       # ★ [自研 · 桌面宿主层] Electron 客户端壳（支持 Apple Silicon macOS 与 Windows 打包）
 │   ├── main.cjs / preload.cjs     #   :8765 进程树自动拉起、三级零残留退出清理、主题持久化与全局菜单
-│   ├── match-overlay.cjs          #   对局左上角半透明鼠标穿透浮窗（支持自动挂机日志 + 停止按钮 / 只读 AI 提示）
-│   ├── afterPack.cjs              #   macOS 固定证书签名钩子（本地自动识别 Apple Development / 远端支持 CI Release 证书）
+│   ├── match-overlay.cjs          #   双端自适应鼠标穿透浮窗（HearthPilot 左上角 / Windows 盒子模式右上角）
+│   ├── afterPack.cjs              #   双端打包钩子（macOS 固定证书签名 / Windows 自动注入 requireAdministrator 与图标）
 │   └── web-dist/ & splash.html    #   内嵌 React + Ant Design 5 渲染包（首次启动缺权限或依赖直接进入 3 步新手引导）
 │
 ├── frontend/                      # ★ [自研 · 前端界面层] React 18 + TypeScript + Ant Design 5
@@ -215,6 +238,8 @@ HearthStoneHelm/
 │   ├── FSM_action.py              #   [上游基座 + 平台钩子] 对局有限状态机主循环（保持原始相对路径，便于 git diff 合并上游热修）
 │   ├── web_ui.py / hsctl.py       #   [上游基座 + 接口扩展] 本地 :8765 HTTP API 服务、常驻看门狗与 CLI 控制端
 │   ├── click.py / manual_controller.py / battle_entry.py / log_op.py / log_state.py ...
+│   ├── calibrate_roi.py / region_overlay.py / screen_regions.py # Windows 盒子区域校验、暗红标题栏检测与 15 项屏幕拖框校准
+│   ├── src/box_api/ & src/capture/#   Windows 炉石盒子拉起器、健康检查、9222 CEF DOM 直读与桌面截图采集
 │   ├── constants/ & fsm_runtime/  #   [上游基座] 棋盘坐标几何常量、投降检测与回合运行时子模块
 │   ├── cards.json & rules/        #   [上游基座] 炉石卡牌元数据表与特征投降规则
 │   └── src/hslegend/              #   六边形解耦架构核心包
@@ -222,11 +247,12 @@ HearthStoneHelm/
 │       └── adapters/
 │           ├── legacy/ & arriving/#   [上游基座] 古神 / 拼装 / 发现 / 回溯 / 地标等实战动作映射与热修
 │           ├── hearthpilot/       #   ★ [自研 · 策略解耦桥接层] HearthPilotPlanner（实现 DecisionEnginePort 接口契约）
-│           └── platform/          #   ★ [自研 · 系统适配层] Apple Silicon macOS 原生驱动（Quartz / 16:9 映射 / Vision OCR / 战网自愈）及 Windows 预留接口
+│           └── platform/          #   ★ [自研 · 系统适配层] Apple Silicon macOS 原生驱动（Quartz / 16:9 映射 / Vision OCR / 战网自愈）与 Windows Win32 适配
 │
 └── tests/                         # ★ [自研 · 白盒回归测试层]
     ├── fixtures/                  #   真实标准天梯 Power.log 对局回放夹具
-    └── test_macos_port_and_pilot.py # macOS 坐标映射、特殊机制（古神/拼装/发现/回溯）协议与推理回放全套单测
+    ├── test_macos_port_and_pilot.py # macOS 坐标映射、特殊机制（古神/拼装/发现/回溯）协议与推理回放全套单测
+    └── test_windows_modes.py      #   Windows 三模式切换、盒子拉起/重启、面板检测与掉线守护回归单测
 ```
 
 > **上游同步指南**：
@@ -248,7 +274,8 @@ HearthStoneHelm/
 
 | 分类 | 命令 | 说明 |
 | :--- | :--- | :--- |
-| **测试与校验** | `make test` | 运行全部 Python 单测（`uv run pytest -q`）+ 前端 TypeScript 编译构建检查 |
+| **测试与校验** | `make test` | 运行全部 Python 单测（`test-py`）+ 前端浮窗单测（`test-fe`）+ 前端构建检查（`web`） |
+| **测试与校验** | `make test-py` / `make test-fe` | 分别运行 Python 回归单测与 `frontend/tests/matchOverlay.test.mjs` |
 | **测试与校验** | `make web` | 编译 `frontend/` 并同步产物到 `desktop/web-dist/` |
 | **测试与校验** | `make signing-info` | 查看本机检测到的开发证书、当前发布签名配置以及 `/Applications/HearthStoneHelm.app` 的真实签名与 Designated Requirement |
 | **本地 macOS** | `make build-mac-local` | 使用本机 `Apple Development` 固定签名快速打包 `.app`（跳过 DMG 压缩，适合高频本地迭代） |
@@ -257,9 +284,12 @@ HearthStoneHelm/
 | **本地 macOS** | `make dmg-mac-local` | 本地固定签名打包 `.dmg` + `.zip` 并生成 `dist/mac/SHA256SUMS.txt` |
 | **本地 macOS** | `make reset-mac-tcc` | 一键重置本机 `com.hearthstonehelm.desktop` 的辅助功能 / 屏幕录制 / AppleEvents 权限（用于测试新用户 3 步引导链路） |
 | **远端 CI macOS** | `make release-mac` | 强制使用 `RELEASE_CODE_SIGN_IDENTITY`（可选 `RELEASE_KEYCHAIN_PATH` 指定 CI 临时钥匙串）打发布版 DMG/ZIP + 校验和到 `dist/mac/` |
-| **远端 CI macOS** | `make ci-mac` | CI 流水线入口：先跑 Python 单测，再执行 `release-mac` |
-| **Windows 端** | `make build-win-local` | 打包 Windows NSIS 安装包与 Portable 便携版（输出到 `desktop/release/`） |
-| **Windows 端** | `make release-win` / `make ci-win` | 校验前端并打包 Windows `.exe` 发布产物与 `SHA256SUMS.txt` 到 `dist/win/` |
+| **远端 CI macOS** | `make ci-mac` | CI 流水线入口：先跑全部单测，再执行 `release-mac` |
+| **本地 Windows** | `make pack-win-local` | 快速打包本地 Windows 解压版（`desktop/release/win-unpacked/`）并校验 `requireAdministrator` 清单 |
+| **本地 Windows** | `make build-win-local` | 本地免符号链接权限打包 Windows NSIS 安装包与 Portable 便携版，并校验 UAC 清单 |
+| **本地 Windows** | `make run-win` | 执行 `pack-win-local` 并通过 Explorer 触发 UAC 以管理员身份启动 `HearthStoneHelm.exe` |
+| **本地 Windows** | `make verify-win-manifest` | 校验已构建的 Windows EXE 是否内嵌 `requireAdministrator` 提权清单 |
+| **远端 CI Windows** | `make release-win` / `make ci-win` | 跑全套单测、打包 Windows Setup/Portable `.exe`、校验 UAC 清单并生成 `dist/win/SHA256SUMS.txt` |
 | **清理** | `make clean` | 清理 `frontend/dist`、`desktop/web-dist`、`desktop/release` 与 `dist/` |
 
 ### 3. macOS 固定签名与权限持久化机制
@@ -299,7 +329,8 @@ pnpm --dir frontend run dev
 | 参考项目 | 仓库链接 | 参考版本 / Tag / Commit ID | 在本项目中的角色与参考内容 |
 | :--- | :--- | :--- | :--- |
 | **HearthPilot** | [AmazingAmbudance/HearthPilot](https://github.com/AmazingAmbudance/HearthPilot) | Commit `f417243` · Release `V6` · Patch `37.2.2` Build `260747`<br/>权重 `hearthpilot-r12a-eotv3-mild-18k.pt` | 核心策略与神经搜索推理层（`.NET 10` 搜索服务、`AutoStoneNet` 策略估值网络、52 套标准牌组及 `Power.log` 状态追踪器） |
-| **HSArriver-Moyu**<br/>*(HSLegendArriver)* | [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) | Tag `v2026.11.10` · Commit `4a8ced1`<br/>*(上游基线 `Donald-Yip` `v2026.10.24` / `53919aa`)* | 核心对局状态机与操作层基座（日志后置条件确认流、古神/拼装/发现/回溯全套实战热修、真人化轨迹、投降风控与常驻守护） |
+| **HSLegendArriver（Arriver 原版）** | [donaldyip/hslegend-arriver（Gitee）](https://gitee.com/donaldyip/hslegend-arriver) | 上游基线 `v2026.10.24` · Commit `53919aa` | Arriver 操作层的原始上游，提供对局状态机与盒子推荐驱动的操作流程 |
+| **HSArriver-Moyu** | [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) | Tag `v2026.11.10` · Commit `4a8ced1` | 基于 HSLegendArriver 的衍生项目，提供日志后置条件确认、古神/拼装/发现/回溯修复、鼠标轨迹、认输规则与常驻守护等参考 |
 | **AutoHS** | [learnerLj/AutoHS](https://github.com/learnerLj/AutoHS)<br/>[Yiyuan-Dong/AutoHS](https://github.com/Yiyuan-Dong/AutoHS) | Commit `3becbf3` (`learnerLj/AutoHS`) | 早期状态机脉络与 macOS 平台底层适配参考（Quartz 窗口探测、`16:9` 居中坐标映射、Unity `LeftMouseDragged` 拖拽兼容与 Apple Vision OCR 方案） |
 | **FasterStone / SoloStone** | [KeyStarr/SoloStone](https://github.com/KeyStarr/SoloStone) | Commit `8f58654`（Patch `37.0.0`） | 高速写时复制（CoW）离线《炉石传说》规则仿真引擎基线 |
 | **SabberStone & HearthDb** | [HearthSim/SabberStone](https://github.com/HearthSim/SabberStone)<br/>[HearthSim/HearthDb](https://github.com/HearthSim/HearthDb) | Commit `1db6e27` | C# 炉石模拟核心实体/任务模型与卡牌数据库基础 |
@@ -311,7 +342,7 @@ pnpm --dir frontend run dev
 衷心感谢以下开源作者与社区的无私分享与卓越工程贡献：
 
 - 感谢 **AmazingAmbudance** 开源 [HearthPilot](https://github.com/AmazingAmbudance/HearthPilot)，为社区带来了高质量的 `37.2.2` 离线高速模拟器 `FasterStone` 与专家迭代（ExIt）神经网络搜索模型；
-- 感谢 **tomoe1-1** 开源维护 [HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) 以及原作者 **Donald-Yip** 打造的 **HSLegendArriver**，沉淀了扎实可靠的日志后置校验、异常自愈与复杂卡牌交互细节；
+- 感谢 **Donald-Yip** 开源 [HSLegendArriver（Arriver 原版）](https://gitee.com/donaldyip/hslegend-arriver)，以及 **tomoe1-1** 对衍生项目 [HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) 的维护；
 - 感谢 **Yiyuan-Dong** 与 **learnerLj** 在 **AutoHS** 系列项目及 macOS 平台移植上的早期探索与开源积累；
 - 感谢 **KeyStarr（SoloStone）** 以及 **HearthSim 社区（SabberStone、HearthDb）** 全体贡献者奠定的模拟器基石。
 

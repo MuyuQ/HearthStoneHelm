@@ -14,7 +14,11 @@ function timeOf(entry: LogEntry) {
   return entry.t || entry.time || entry.ts || '';
 }
 
-export function parseLatestStrategy(logs: LogEntry[]) {
+export function parseLatestStrategy(
+  logs: LogEntry[],
+  options?: { allowBoxFallback?: boolean },
+) {
+  const allowBoxFallback = Boolean(options?.allowBoxFallback);
   const plan = {
     turn: null as number | null,
     winProb: null as number | null,
@@ -30,7 +34,16 @@ export function parseLatestStrategy(logs: LogEntry[]) {
       plan.mulliganSummary = line.replace(/^.*\[(策略换牌|换牌推荐)\]\s*/, '');
       break;
     }
-    if (!line.includes('[策略推荐]')) continue;
+    const isPilotStrategy = line.includes('[策略推荐]');
+    const isBoxRecommendation = allowBoxFallback && line.includes('[推荐]') && !isPilotStrategy;
+    if (!isPilotStrategy && !isBoxRecommendation) continue;
+    if (isBoxRecommendation) {
+      const boxBody = line.replace(/^.*?\[推荐\]\s*/, '').replace(/^原文[：:]\s*/, '').trim();
+      if (!boxBody) continue;
+      plan.timestamp = timeOf(logs[i]);
+      plan.steps = [boxBody];
+      break;
+    }
     const turn = line.match(/(?:\]\s*T|回合\s*)(\d+)/);
     const prob = line.match(/胜率\s*([\d.]+)%/);
     plan.turn = turn ? Number(turn[1]) : null;
@@ -52,7 +65,8 @@ export function parseLatestStrategy(logs: LogEntry[]) {
   return plan;
 }
 
-function operationRows(logs: LogEntry[]) {
+function operationRows(logs: LogEntry[], options?: { isBoxMode?: boolean }) {
+  const isBoxMode = Boolean(options?.isBoxMode);
   const rows: Operation[] = [];
   for (const entry of logs) {
     const line = textOf(entry);
@@ -68,7 +82,13 @@ function operationRows(logs: LogEntry[]) {
       else if (line.includes('[操作失败]')) last.result = '失败';
       else if (line.includes('拉黑跳过')) last.result = '已跳过';
       else if (line.includes('未确认')) last.result = '未确认';
-      else if (line.includes('执行结果：')) last.result = '待确认';
+      else if (line.includes('执行结果：')) {
+        if (isBoxMode && /执行结果：已(?:执行|选择|请求|使用|攻击|结束|点击|提交|交易)/.test(line)) {
+          last.result = '成功';
+        } else {
+          last.result = '待确认';
+        }
+      }
     }
   }
   return rows.slice(-5);
@@ -80,10 +100,14 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
   const current = logs.filter(entry => entry.match_id === match.id);
   const automatic = Boolean(status.running && !status.advising);
   const opponent = !match.mulligan && match.our_turn === false;
-  let plan = parseLatestStrategy(current);
+  const isBoxMode = status.strategy.key === 'hsbox';
+  let plan = parseLatestStrategy(current, { allowBoxFallback: isBoxMode });
   if (!automatic && plan.timestamp && !match.recommendation) plan = parseLatestStrategy([]);
   if (!automatic && match.recommendation) {
-    plan = parseLatestStrategy([{ level: 'INFO', t: plan.timestamp, msg: match.recommendation }]);
+    plan = parseLatestStrategy(
+      [{ level: 'INFO', t: plan.timestamp, msg: match.recommendation }],
+      { allowBoxFallback: isBoxMode },
+    );
   }
   if (opponent || (match.turn && plan.turn && plan.turn !== match.turn)) plan = parseLatestStrategy([]);
   const events: { time: string; text: string }[] = [];
@@ -99,14 +123,20 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
     else if (['WARN', 'ERROR'].includes(entry.eff_level || entry.level)) text = line;
     if (text && events.at(-1)?.text !== text) events.push({ time: timeOf(entry), text });
   }
+  const deckLabel = isBoxMode
+    ? status.box_dom?.enabled === false
+      ? '盒子 OCR'
+      : '盒子 DOM'
+    : status.strategy.key.replace(/^hearthpilot:/, '');
   return {
     id: match.id,
     automatic,
-    deck: status.strategy.key.replace(/^hearthpilot:/, ''),
+    deck: deckLabel,
+    dockRight: isBoxMode,
     turn: match.turn || plan.turn,
     phase: match.mulligan ? '起手换牌' : opponent ? '对手回合' : '我方回合',
     plan,
-    operations: automatic ? operationRows(current) : [],
+    operations: automatic ? operationRows(current, { isBoxMode }) : [],
     events: events.slice(automatic ? -2 : -3),
     window: match.window,
   };

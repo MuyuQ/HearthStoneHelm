@@ -46,5 +46,34 @@ jobs:
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir desktop install --frozen-lockfile
 
-      - name: Build React WebUI & sync to desktop/web-dist
-        run: make web
+      - name: Build React WebUI & run overlay tests
+        run: |
+          make test-fe
+          make web
+
+  test-windows:
+    name: Python Tests & WebUI Build (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync python scripts/env_bootstrap.py --probe-json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet build hearthpilot/exp/Experiment.csproj -c Release
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs
+      - run: pnpm --dir frontend run build

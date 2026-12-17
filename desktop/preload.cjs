@@ -29,12 +29,13 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
     ipcRenderer.send('hs:save-theme-mode', String(mode || 'dark'), Boolean(isDark));
   },
   probeEnv: () => ipcRenderer.invoke('hs:env-probe'),
-  installEnv: (mirror) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna')),
+  installEnv: (mirror, boxOnly) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna'), boxOnly === true),
   enterCockpit: () => ipcRenderer.invoke('hs:enter-cockpit'),
   openEnvWizard: () => ipcRenderer.invoke('hs:open-env-wizard'),
   checkMacPermissions: () => ipcRenderer.invoke('hs:check-mac-permissions'),
   requestMacPermission: (kind) => ipcRenderer.invoke('hs:request-mac-permission', String(kind || 'all')),
   relaunchApp: () => ipcRenderer.invoke('hs:relaunch-app'),
+  relaunchAsAdmin: () => ipcRenderer.invoke('hs:relaunch-as-admin'),
   forceStopBackend: () => ipcRenderer.invoke('hs:force-stop-backend'),
   onEnvLog: (callback) => {
     const handler = (_event, line) => callback(line);

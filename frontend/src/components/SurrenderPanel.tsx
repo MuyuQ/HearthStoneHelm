@@ -435,7 +435,7 @@ export const SurrenderPanel: React.FC<SurrenderPanelProps> = ({ status, onRefres
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <Space size={8}>
                   <ShieldCheck size={18} weight="duotone" style={{ color: 'var(--hs-accent)' }} />
-                  <Text strong>常驻看门狗守护（炉石闪退/卡死自动重启恢复）</Text>
+                  <Text strong>常驻看门狗守护（炉石闪退/卡死、盒子掉线自动重启恢复）</Text>
                 </Space>
                 <Switch
                   checked={Boolean(resident.enabled)}

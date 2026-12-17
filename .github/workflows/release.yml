@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (e.g. v1.2.0)"
+        description: "Release tag to build & publish (e.g. v1.2.5)"
         required: true
         type: string
-        default: "v1.2.0"
+        default: "v1.2.5"
       prerelease:
         description: "Mark this GitHub Release as a pre-release"
         required: false
@@ -52,7 +52,7 @@ jobs:
           VERSION="${TAG#v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "app_version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Building release tag=${TAG} (version=${VERSION})"
+          echo "Building macOS release tag=${TAG} (version=${VERSION})"
 
       - name: Set up uv & Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -63,7 +63,7 @@ jobs:
       - name: Run Python regression tests
         run: |
           uv sync --frozen
-          uv run pytest -q
+          uv run --no-sync pytest -q
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -79,6 +79,9 @@ jobs:
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir desktop install --frozen-lockfile
+
+      - name: Run Frontend overlay tests
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs
 
       - name: Sync version into desktop/package.json
         shell: bash
@@ -151,9 +154,104 @@ jobs:
           path: dist/mac/*
           if-no-files-found: error
 
+  build-windows:
+    name: Build & Verify Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building Windows release tag=${TAG} (version=${VERSION})"
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Run Python regression tests
+        shell: bash
+        run: |
+          uv sync --frozen
+          uv run --no-sync pytest -q
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Frontend & Desktop dependencies
+        shell: bash
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir desktop install --frozen-lockfile
+
+      - name: Run Frontend overlay tests
+        shell: bash
+        run: node --experimental-strip-types --test frontend/tests/matchOverlay.test.mjs
+
+      - name: Sync version into desktop/package.json
+        shell: bash
+        run: |
+          VERSION="${{ steps.meta.outputs.app_version }}"
+          node -e '
+            const fs = require("fs");
+            const p = "desktop/package.json";
+            const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n", "utf8");
+          ' "$VERSION"
+
+      - name: Build Windows Setup & Portable EXE
+        shell: bash
+        run: |
+          if command -v make >/dev/null 2>&1; then
+            make release-win
+          else
+            pnpm --dir desktop run dist:win
+            uv run --no-sync python -c "import glob, sys, os; files = [p for p in ['desktop/release/win-unpacked/HearthStoneHelm.exe', *glob.glob('desktop/release/HearthStoneHelm-Portable-*-win-x64.exe')] if os.path.isfile(p)]; assert files, 'No Windows binaries found'; missing = [p for p in files if b'requireAdministrator' not in open(p, 'rb').read()]; [print(f'  OK requireAdministrator: {p}') for p in files if p not in missing]; sys.exit(f'Missing requireAdministrator in {missing}') if missing else None"
+            mkdir -p dist/win
+            cp -f desktop/release/HearthStoneHelm-Setup-*-win-x64.exe dist/win/
+            cp -f desktop/release/HearthStoneHelm-Portable-*-win-x64.exe dist/win/
+            uv run --no-sync python -c "import glob, hashlib, os; files = sorted(glob.glob('dist/win/*.exe')); lines = [f'{hashlib.sha256(open(f, \"rb\").read()).hexdigest()}  {os.path.basename(f)}' for f in files]; open('dist/win/SHA256SUMS.txt', 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n'); print('\n'.join(lines))"
+          fi
+          ls -lh dist/win/
+          cat dist/win/SHA256SUMS.txt
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-release
+          path: dist/win/*
+          if-no-files-found: error
+
   publish-release:
-    name: Publish GitHub Release
-    needs: [build-macos]
+    name: Publish GitHub Release (macOS & Windows)
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -164,30 +262,43 @@ jobs:
           name: macos-arm64-release
           path: release-assets/mac
 
-      - name: Prepare Release Notes
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-release
+          path: release-assets/win
+
+      - name: Prepare Release Notes & Unified Checksums
         id: notes
         shell: bash
         run: |
           TAG="${{ needs.build-macos.outputs.release_tag }}"
           VER="${{ needs.build-macos.outputs.app_version }}"
           SIGNED="${{ needs.build-macos.outputs.signed_mode }}"
-          SHA_BLOCK="$(cat release-assets/mac/SHA256SUMS.txt)"
+
+          cat release-assets/mac/SHA256SUMS.txt release-assets/win/SHA256SUMS.txt > release-assets/SHA256SUMS.txt
+          SHA_BLOCK="$(cat release-assets/SHA256SUMS.txt)"
 
           cat <<EOF > release_notes.md
           ## HearthStoneHelm · 炉石星舵 ${TAG}
 
-          面向 **Apple Silicon（M1 / M2 / M3 / M4，`arm64`）macOS** 的《炉石传说》神经搜索决策与智能自动化桌面客户端（**标准天梯实机已上传说**，支持全自动挂机与只读 AI 提示悬浮窗）。
+          面向 **macOS Apple Silicon（`arm64`）** 与 **Windows 10 / 11（`x64`）** 双端的《炉石传说》决策与智能自动化桌面客户端（**双端标准天梯实机验证通过**，支持全自动挂机、只读 AI 提示浮窗与拟人化交互）。
 
-          ### 安装说明（macOS Apple Silicon）
-          1. 下载下方 **`HearthStoneHelm-${VER}-arm64.dmg`**（或 `HearthStoneHelm-${VER}-arm64-mac.zip`）；
+          ### 安装说明 · Windows 10 / 11（x64）
+          1. 下载 **`HearthStoneHelm-Setup-${VER}-win-x64.exe`**（标准安装包）或 **`HearthStoneHelm-Portable-${VER}-win-x64.exe`**（绿色便携版）；
+          2. 安装包与便携版均已内嵌 **`requireAdministrator`** 提权清单，双击运行后在 UAC 弹窗点击「是」即自动以管理员身份启动（确保鼠标点击、全局急停 `Ctrl + Q` 与一键拉起炉石盒子可用）；
+          3. 在 **作战中枢** 可自由切换三种决策模式：**HearthPilot 本地模型**、**盒子 DOM（9222 直读）**、**盒子 OCR**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
+
+          ### 安装说明 · macOS Apple Silicon（arm64）
+          1. 下载 **`HearthStoneHelm-${VER}-arm64.dmg`**（或 `HearthStoneHelm-${VER}-arm64-mac.zip`）；
           2. 将 **`HearthStoneHelm.app`** 拖入 `/Applications` 并启动；
-          3. 首次启动会自动弹出 **3 步新手引导**：依次完成 macOS 辅助功能 / 屏幕录制授权与依赖一键下载（支持清华 TUNA / 中科大 USTC / 官方源），无需手动 `git clone` 或配置环境。
+          3. 首次启动会自动弹出 **3 步新手引导**：依次完成 macOS 辅助功能 / 屏幕录制授权与依赖一键下载（支持清华 TUNA / 中科大 USTC / 官方源），内置 PyTorch Metal MPS 加速。
           EOF
 
           if [ "$SIGNED" = "adhoc" ]; then
             cat <<'EOF' >> release_notes.md
 
-          > **首次打开提示（Ad-Hoc 签名版本）**：若 macOS 提示“无法验证开发者”或“应用已损坏”，在终端执行一次以下命令解除隔离标记即可正常打开：
+          > **macOS 首次打开提示（Ad-Hoc 签名版本）**：若 macOS 提示“无法验证开发者”或“应用已损坏”，在终端执行一次以下命令解除隔离标记即可正常打开：
           > ```bash
           > xattr -cr /Applications/HearthStoneHelm.app
           > ```
@@ -206,7 +317,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.build-macos.outputs.release_tag }}
-          name: HearthStoneHelm ${{ needs.build-macos.outputs.release_tag }} (macOS Apple Silicon)
+          name: HearthStoneHelm ${{ needs.build-macos.outputs.release_tag }} (macOS & Windows)
           body_path: release_notes.md
           prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease || false }}
           make_latest: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) && 'false' || 'true' }}
@@ -214,4 +325,6 @@ jobs:
           files: |
             release-assets/mac/HearthStoneHelm-*-arm64.dmg
             release-assets/mac/HearthStoneHelm-*-arm64-mac.zip
-            release-assets/mac/SHA256SUMS.txt
+            release-assets/win/HearthStoneHelm-Setup-*-win-x64.exe
+            release-assets/win/HearthStoneHelm-Portable-*-win-x64.exe
+            release-assets/SHA256SUMS.txt

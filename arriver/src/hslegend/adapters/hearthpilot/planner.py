@@ -1061,7 +1061,7 @@ class HearthPilotPlanner:
                 slow = pchoice.get("source_card_id") == "EDR_102t" or len(pchoice.get("entities") or ()) >= 4
                 c_delay = 0.85 if slow else 0.55
             return (self._tracker.choice_wait_remaining(now, settle_delay=c_delay) or 0.0) > 0.0
-        turn_wait = self._tracker.turn_start_wait_remaining(now, settle_delay=0.35)
+        turn_wait = self._tracker.turn_start_wait_remaining(now, settle_delay=2.20)
         if turn_wait is None or turn_wait > 0.0:
             return True
         act_wait = self._tracker.action_animation_wait_remaining(now, settle_delay=0.10)

@@ -9,9 +9,12 @@
     "build:web": "pnpm --dir ../frontend run build && node -e \"const fs=require('fs');fs.rmSync('web-dist',{recursive:true,force:true});fs.cpSync('../frontend/dist','web-dist',{recursive:true});\"",
     "start": "electron .",
     "pack:mac": "pnpm run build:web && electron-builder --mac dir --arm64",
+    "pack:win": "pnpm run build:web && electron-builder --win dir --x64",
+    "pack:win:local": "pnpm run build:web && electron-builder --win dir --x64 --config.win.signAndEditExecutable=false",
     "dist": "pnpm run build:web && electron-builder --mac dmg zip --arm64",
     "dist:mac": "pnpm run build:web && electron-builder --mac dmg zip --arm64",
-    "dist:win": "pnpm run build:web && electron-builder --win nsis portable --x64"
+    "dist:win": "pnpm run build:web && electron-builder --win nsis portable --x64",
+    "dist:win:local": "pnpm run build:web && electron-builder --win nsis portable --x64 --config.win.signAndEditExecutable=false"
   },
   "devDependencies": {
     "electron": "^34.3.0",
@@ -157,7 +160,8 @@
       "artifactName": "HearthStoneHelm-Setup-${version}-win-x64.exe"
     },
     "portable": {
-      "artifactName": "HearthStoneHelm-Portable-${version}-win-x64.exe"
+      "artifactName": "HearthStoneHelm-Portable-${version}-win-x64.exe",
+      "requestExecutionLevel": "admin"
     },
     "directories": {
       "output": "release"

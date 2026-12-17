@@ -67,7 +67,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
   const cfgInitRef = useRef(false);
   useEffect(() => {
     if (!status) return;
-    if (!schedDeck && status.strategy?.key?.startsWith('hearthpilot:')) {
+    if (!schedDeck && status.strategy?.key) {
       setSchedDeck(status.strategy.key);
     }
     const serverName = status.config?.name || '';
@@ -91,9 +91,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     setHpEvTop(pilotInfo.config?.ev_rerank_top ?? 4);
   }, [pilotInfo]);
 
-  const strategyOptions = (status?.strategy_options || []).filter((o) =>
-    o.key.startsWith('hearthpilot:')
-  );
+  const strategyOptions = status?.strategy_options || [];
 
   const applySchedulePreset = (mode: 'in30m' | 'tonight' | '2hours') => {
     const now = dayjs();
@@ -120,7 +118,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
       return;
     }
     if (!schedDeck) {
-      message.warning('请选择定时启动绑定的训练卡组');
+      message.warning('请选择定时任务的推荐来源或训练套牌');
       return;
     }
     setSavingSched(true);
@@ -131,7 +129,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
       if (!res.ok) {
         message.error(res.error || '设置定时任务失败');
       } else {
-        message.success(res.message || '定时挂机计划已激活（macOS 防休眠守护已就绪）');
+        message.success(res.message || '定时挂机计划已启用');
         await onRefreshStatus();
       }
     } catch (err) {
@@ -306,15 +304,20 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
                 </Col>
                 <Col span={24}>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    定时启动绑定训练套牌
+                    定时推荐来源或训练套牌
                   </Text>
                   <Select
                     showSearch
                     style={{ width: '100%', marginTop: 4 }}
                     value={schedDeck || undefined}
                     onChange={setSchedDeck}
-                    placeholder="选择定时启动使用的训练套牌（请确保炉石内已停在该套牌）"
+                    placeholder="选择盒子或 HearthPilot 训练套牌"
                     options={strategyOptions.map((opt) => {
+                      if (opt.key === 'hsbox') {
+                      const boxLabel =
+                        status?.box_dom?.enabled === false ? '盒子 OCR' : '盒子 DOM';
+                      return { value: opt.key, label: `炉石盒子（当前：${boxLabel}）` };
+                    }
                       const cls = inferDeckClass(opt.key);
                       const clean = opt.label.replace(/^HearthPilot\s*·\s*/, '').trim();
                       return {

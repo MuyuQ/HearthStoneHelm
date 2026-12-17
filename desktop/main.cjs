@@ -19,6 +19,54 @@ const { bindMatchOverlay } = require('./match-overlay.cjs');
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 
+function isWindowsAdmin() {
+  if (!IS_WIN) return true;
+  try {
+    execFileSync('net', ['session'], { windowsHide: true, stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function relaunchElevatedWindows() {
+  if (!IS_WIN) return false;
+  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+  const targetExe = portableExe && fs.existsSync(portableExe) ? portableExe : process.execPath;
+  const passArgs = [];
+  if (!app.isPackaged && !portableExe) {
+    for (const a of process.argv.slice(1)) {
+      if (a && a !== '--elevated-retry') passArgs.push(a);
+    }
+  }
+  passArgs.push('--elevated-retry');
+  const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  const argListExpr = `@(${passArgs.map(psQuote).join(', ')})`;
+  const psCmd = `Start-Process -FilePath ${psQuote(targetExe)} -ArgumentList ${argListExpr} -Verb RunAs`;
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], {
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function maybeElevateWindowsOnStartup() {
+  if (!IS_WIN) return false;
+  if (
+    process.env.HEARTHSTONEHELM_NO_ELEVATE === '1' ||
+    process.argv.includes('--no-elevate') ||
+    process.argv.includes('--elevated-retry')
+  ) {
+    return false;
+  }
+  if (isWindowsAdmin()) return false;
+  return relaunchElevatedWindows();
+}
+
 // Ensure Clash / Surge / V2Ray / Windows & macOS system proxies never hijack 127.0.0.1 backend traffic
 app.commandLine.appendSwitch('proxy-bypass-list', '<local>;127.0.0.1;localhost;[::1]');
 
@@ -28,6 +76,9 @@ let backendManaged = false; // True when spawned by Electron OR adopted from pro
 let activeBackendInfo = null; // { url, port, token, pid, projectRoot, isProcessGroup }
 let isQuitting = false;
 let shutdownInProgress = false;
+let envProbeInFlight = null;
+let envInstallInFlight = false;
+let lastEnvProbeResult = null;
 
 function readJsonSafe(filePath) {
   try {
@@ -196,7 +247,28 @@ function ensureSeededRuntimeWorkspace(seedDir) {
       const st = fs.statSync(path.join(seedDir, 'arriver', 'web_ui.py'));
       const feIndex = path.join(seedDir, 'frontend', 'dist', 'index.html');
       const feMtime = fs.existsSync(feIndex) ? Math.trunc(fs.statSync(feIndex).mtimeMs) : 0;
-      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}`;
+      const bootFile = path.join(seedDir, 'scripts', 'env_bootstrap.py');
+      const bootStamp = fs.existsSync(bootFile)
+        ? `${fs.statSync(bootFile).size}:${Math.trunc(fs.statSync(bootFile).mtimeMs)}`
+        : '0';
+      const coreStamp = [
+        'arriver/log_state.py',
+        'arriver/click.py',
+        'arriver/screen_regions.py',
+        'arriver/config.py',
+        'arriver/calibrate_roi.py',
+        'arriver/src/box_api/launcher.py',
+        'arriver/web_runtime/resident.py',
+        'arriver/src/hslegend/adapters/hearthpilot/planner.py',
+      ]
+        .map((rel) => {
+          const p = path.join(seedDir, rel);
+          if (!fs.existsSync(p)) return '0';
+          const s = fs.statSync(p);
+          return `${s.size}:${Math.trunc(s.mtimeMs)}`;
+        })
+        .join(',');
+      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}:${bootStamp}:${coreStamp}`;
     } catch {
       return currentVersion;
     }
@@ -440,7 +512,7 @@ async function probeExistingBackend(projectRoot) {
   const meta = readJsonSafe(portFile);
   if (meta && meta.url) {
     const ver = await httpGetJson(`${meta.url}/api/version`, 700);
-    if (ver) {
+    if (ver && (!IS_WIN || ver.name === 'HearthStoneHelm')) {
       return {
         url: meta.url,
         port: meta.port,
@@ -451,6 +523,9 @@ async function probeExistingBackend(projectRoot) {
       };
     }
   }
+  // The old Windows Arriver console may already own port 8765.
+  // A Windows backend for this checkout always writes its own port file.
+  if (IS_WIN) return null;
   for (let p = 8765; p <= 8768; p++) {
     const url = `http://127.0.0.1:${p}`;
     const ver = await httpGetJson(`${url}/api/version`, 450);
@@ -583,6 +658,7 @@ function fastCheckMissingCoreFiles(projectRoot) {
         path.join(projectRoot, '.venv', 'bin', 'python3'),
         path.join(projectRoot, '.venv', 'bin', 'python'),
       ]);
+  if (IS_WIN) return !venvPy;
   const expDll = path.join(
     projectRoot,
     'hearthpilot',
@@ -605,13 +681,16 @@ function fastCheckMissingCoreFiles(projectRoot) {
 }
 
 function probeRuntimeEnvNode(projectRoot) {
-  return new Promise((resolve) => {
+  if (envProbeInFlight) return envProbeInFlight;
+  envProbeInFlight = new Promise((resolve) => {
     const env = buildBackendEnv();
     const pyCandidates = IS_WIN
       ? [
           path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
+          process.env.LOCALAPPDATA &&
+            path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe'),
           'python',
-        ]
+        ].filter(Boolean)
       : [
           path.join(projectRoot, '.venv', 'bin', 'python3'),
           '/opt/homebrew/bin/python3',
@@ -625,7 +704,30 @@ function probeRuntimeEnvNode(projectRoot) {
       env,
       windowsHide: true,
     });
+    let settled = false;
     let out = '';
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (result && result.ok) {
+        lastEnvProbeResult = result;
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try {
+        forceKillProcessTree(child.pid, false);
+      } catch {
+        // ignore
+      }
+      finish({
+        ok: true,
+        ready: !fastCheckMissingCoreFiles(projectRoot),
+        summary: '环境检测超时，请点击「重新检测状态」重试',
+        components: lastEnvProbeResult?.components || [],
+      });
+    }, 15000);
     child.stdout.on('data', (d) => {
       out += d.toString('utf8');
     });
@@ -633,42 +735,46 @@ function probeRuntimeEnvNode(projectRoot) {
       child.stderr.resume();
     }
     child.on('error', () => {
-      resolve({
+      finish({
         ok: true,
         ready: false,
-        summary: '未检测到本地 Python 环境，点击一键下载将自动安装 uv、Python 3.12、PyTorch 与 .NET 10',
+        summary: '未检测到本地 Python 环境，点击下方按钮将自动安装 uv、Python 3.12 及所需依赖',
         components: [
           { key: 'uv', label: 'uv 包管理器', ready: false, detail: '待自动下载安装' },
-          { key: 'python_venv', label: 'Python 3.12 虚拟环境与 PyTorch', ready: false, detail: '待自动下载安装' },
-          { key: 'dotnet', label: '.NET 10.0 运行时 / SDK', ready: false, detail: '待自动检测与安装' },
-          { key: 'simulator', label: 'FasterStone 模拟引擎 (Experiment.dll)', ready: false, detail: '待编译' },
+          { key: 'op_python', label: '操作层 Python 3.12 环境 (pyproject.toml)', ready: false, detail: '待自动下载安装' },
+          { key: 'dotnet', label: 'HearthPilot .NET 10 SDK (>= 10.0.402)', ready: false, optional: IS_WIN, detail: '待自动检测与安装' },
+          { key: 'simulator', label: 'FasterStone C# 模拟引擎 (Experiment.dll)', ready: false, optional: IS_WIN, detail: '待编译' },
         ],
       });
     });
     child.on('close', (code) => {
       if (code === 0 && out.trim()) {
         try {
-          return resolve(JSON.parse(out.trim()));
+          return finish(JSON.parse(out.trim()));
         } catch {
           // fallback below
         }
       }
-      resolve({
+      finish({
         ok: true,
         ready: !fastCheckMissingCoreFiles(projectRoot),
-        summary: '部分运行组件尚未配置，请选择镜像源后点击一键自动下载配置',
+        summary: '部分运行组件尚未配置，请选择镜像源后点击安装',
         components: [],
       });
     });
+  }).finally(() => {
+    envProbeInFlight = null;
   });
+  return envProbeInFlight;
 }
 
-function runEnvInstallNode(projectRoot, mirror, emitLine) {
+function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
   return new Promise((resolve) => {
     const env = buildBackendEnv();
     const safeMirror = ['tuna', 'ustc', 'official'].includes(mirror) ? mirror : 'tuna';
     const bootRel = resolveBootstrapScriptRel(projectRoot);
     const scriptArgs = [bootRel, '--mirror', safeMirror, '--force-sync'];
+    if (IS_WIN && boxOnly) scriptArgs.push('--box-only');
 
     const home = os.homedir();
     const uvCandidate = findExecutableInCandidates(
@@ -688,7 +794,7 @@ function runEnvInstallNode(projectRoot, mirror, emitLine) {
     );
     const sysPy = findExecutableInCandidates(
       IS_WIN
-        ? []
+        ? [process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe')]
         : ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
     );
 
@@ -705,12 +811,22 @@ function runEnvInstallNode(projectRoot, mirror, emitLine) {
       args = ['run', '--no-project', '--python', '3.12', 'python', ...scriptArgs];
     } else if (IS_WIN) {
       cmd = 'powershell';
+      const joinedArgs = scriptArgs.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(' ');
       args = [
         '-NoProfile',
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `if (-not (Get-Command python -ErrorAction SilentlyContinue)) { irm https://astral.sh/uv/install.ps1 | iex; $env:Path = "$HOME\\.local\\bin;" + $env:Path; uv run --python 3.12 python ${bootRel} --mirror ${safeMirror} --force-sync } else { python ${bootRel} --mirror ${safeMirror} --force-sync }`,
+        `$uv = Get-Command uv -ErrorAction SilentlyContinue; ` +
+          `if ($uv) { & $uv.Source run --no-project --python 3.12 python ${joinedArgs}; exit $LASTEXITCODE } ` +
+          `$py = Get-Command py -ErrorAction SilentlyContinue; ` +
+          `if ($py) { & $py.Source -3.12 ${joinedArgs}; if ($LASTEXITCODE -eq 0) { exit 0 } } ` +
+          `$py3 = Get-Command python -ErrorAction SilentlyContinue; ` +
+          `if ($py3) { & $py3.Source ${joinedArgs}; exit $LASTEXITCODE } ` +
+          `irm https://astral.sh/uv/install.ps1 | iex; ` +
+          `$uvBin = Join-Path $env:USERPROFILE '.local\\bin\\uv.exe'; ` +
+          `if (Test-Path $uvBin) { & $uvBin run --no-project --python 3.12 python ${joinedArgs}; exit $LASTEXITCODE } ` +
+          `Write-Error '未能自动准备 uv 或 Python 3.12，请检查网络后重试。'; exit 1`,
       ];
     } else {
       cmd = '/bin/sh';
@@ -738,9 +854,10 @@ function runEnvInstallNode(projectRoot, mirror, emitLine) {
     });
     child.on('close', async (code) => {
       const st = await probeRuntimeEnvNode(projectRoot);
+      const ready = Boolean(IS_WIN && !boxOnly ? st?.pilot_ready : st?.ready);
       resolve({
-        ok: code === 0 && Boolean(st && st.ready),
-        ready: Boolean(st && st.ready),
+        ok: code === 0 && ready,
+        ready,
         status: st,
         error: code === 0 ? null : `安装脚本退出码 ${code}`,
       });
@@ -946,13 +1063,30 @@ async function stopManagedBackend() {
 
 function getWinTitleBarOverlay(isDark) {
   return {
-    color: isDark ? '#0c1018' : '#f8fafc',
+    color: '#00000000',
     symbolColor: isDark ? '#e2e8f0' : '#0f172a',
-    height: 60,
+    height: 55,
   };
 }
 
+function configureAboutPanel() {
+  try {
+    app.setAboutPanelOptions({
+      applicationName: '炉石星舵 · HearthStoneHelm',
+      applicationVersion: `v${app.getVersion()}`,
+      version: process.platform === 'darwin' ? 'macOS Apple Silicon (arm64)' : 'Windows (x64)',
+      copyright: 'AGPL-3.0 · 仅供离线博弈 AI 与桌面工程学习研究',
+      credits:
+        '支持 macOS Apple Silicon 与 Windows x64 双端：内置 HearthPilot 神经搜索推理层、Windows 炉石盒子 DOM/OCR 模式、浮窗与拟人化交互。',
+      website: 'https://github.com/xingbofeng/HearthStoneHelm',
+    });
+  } catch {
+    // ignore on platforms without native about panel
+  }
+}
+
 function buildAppMenu() {
+  configureAboutPanel();
   const brandLabel = '炉石星舵';
   const fileManagerLabel = IS_MAC
     ? '在 Finder 中打开项目目录'
@@ -1084,6 +1218,31 @@ function buildAppMenu() {
           : [{ role: 'close', label: '关闭窗口' }]),
       ],
     },
+    ...(!IS_MAC
+      ? [
+          {
+            label: '帮助',
+            submenu: [
+              {
+                label: `关于 ${brandLabel} (HearthStoneHelm)`,
+                click: () => {
+                  dialog.showMessageBox(mainWindow || undefined, {
+                    type: 'info',
+                    title: `关于 ${brandLabel} (HearthStoneHelm)`,
+                    message: `${brandLabel} · HearthStoneHelm v${app.getVersion()}`,
+                    detail:
+                      '面向 macOS Apple Silicon 与 Windows x64 双端的《炉石传说》决策与智能自动化桌面客户端。\n\n' +
+                      '• macOS Apple Silicon：HearthPilot 本地神经搜索（.NET 10 + PyTorch Metal MPS）\n' +
+                      '• Windows x64：支持 HearthPilot、炉石盒子 DOM（9222 直读）与盒子 OCR 三模式\n' +
+                      '• 协议：AGPL-3.0（仅供技术学习与离线 AI 研究）\n' +
+                      '• 仓库：https://github.com/xingbofeng/HearthStoneHelm',
+                  });
+                },
+              },
+            ],
+          },
+        ]
+      : []),
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -1239,17 +1398,28 @@ async function createMainWindow() {
 ipcMain.handle('hs:env-probe', async () => {
   const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false, ready: false, summary: '未找到项目根目录', components: [] };
+  if (envInstallInFlight && lastEnvProbeResult) {
+    return { ...lastEnvProbeResult, installer: { running: true } };
+  }
   return probeRuntimeEnvNode(root);
 });
 
-ipcMain.handle('hs:env-install', async (_event, mirror) => {
+ipcMain.handle('hs:env-install', async (_event, mirror, boxOnly) => {
   const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false, ready: false, error: '未找到项目根目录' };
-  return runEnvInstallNode(root, String(mirror || 'tuna'), (line) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('hs:env-log', line);
-    }
-  });
+  if (envInstallInFlight) {
+    return { ok: false, ready: false, error: '环境安装任务正在进行中，请稍候' };
+  }
+  envInstallInFlight = true;
+  try {
+    return await runEnvInstallNode(root, String(mirror || 'tuna'), (line) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('hs:env-log', line);
+      }
+    }, boxOnly === true);
+  } finally {
+    envInstallInFlight = false;
+  }
 });
 
 ipcMain.handle('hs:open-env-wizard', async () => {
@@ -1322,6 +1492,19 @@ ipcMain.handle('hs:request-mac-permission', async (_event, kind) => {
 
 ipcMain.handle('hs:relaunch-app', async () => {
   app.relaunch();
+  app.exit(0);
+  return { ok: true };
+});
+
+ipcMain.handle('hs:relaunch-as-admin', async () => {
+  if (!IS_WIN) return { ok: true };
+  if (isWindowsAdmin()) return { ok: true };
+  const launched = relaunchElevatedWindows();
+  if (!launched) {
+    return { ok: false, error: '已取消管理员授权，或未能弹出系统 UAC 提权窗口。' };
+  }
+  isQuitting = true;
+  await stopManagedBackend().catch(() => {});
   app.exit(0);
   return { ok: true };
 });
@@ -1442,6 +1625,10 @@ ipcMain.on('hs:theme-changed', (_event, isDark) => {
     }
   }
 });
+
+if (maybeElevateWindowsOnStartup()) {
+  process.exit(0);
+}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

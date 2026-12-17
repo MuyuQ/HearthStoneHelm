@@ -177,7 +177,10 @@ def main():
     device = choose_device(args.device, torch)
     if device == "cpu":
         torch.set_num_threads(1)
-    bf16 = device == "cuda" if args.bf16 is None else args.bf16
+    bf16 = (
+        device == "cuda"
+        and bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
+    ) if args.bf16 is None else args.bf16
     worker = InferenceWorker(device, bf16, compile_model=False)
     try:
         worker.reload(0, ckpt)

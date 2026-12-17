@@ -58,28 +58,43 @@ function bindMatchOverlay(main, getBackendUrl) {
   function position() {
     const game = latest?.window;
     if (!game || !height || !ready || !panel || panel.isDestroyed()) return;
-    const rect = process.platform === 'win32' ? screen.screenToDipRect(null, game) : game;
+    const rawRect = {
+      x: Math.round(Number(game.x) || 0),
+      y: Math.round(Number(game.y) || 0),
+      width: Math.max(1, Math.round(Number(game.width) || 0)),
+      height: Math.max(1, Math.round(Number(game.height) || 0)),
+    };
+    const rect =
+      process.platform === 'win32'
+        ? screen.screenToDipRect(null, rawRect)
+        : rawRect;
+    if (!rect || rect.width < 320 || rect.height < 240) return;
     const inset = Math.round(Math.min(8, rect.width * 0.006));
-    // Stay strictly inside the far-left dark table margin so the HUD NEVER overlaps:
-    // - 3-card Discover leftmost edge (logical x ≈ 420)
-    // - 4-card Discover leftmost card center (logical x = 400)
-    // - 7-minion opponent board leftmost edge (logical x ≈ 472)
-    // Using logical x = 365 as hard right cap keeps ~220px width on 16:10 (1512x949)
-    // and up to 244px on 16:9 / ultrawide screens.
+    // Stay strictly inside the far-left (HearthPilot) or far-right (Windows Box mode,
+    // avoiding Hearthstone Box's left-side OCR panel x=7..278) dark table margin.
     const scale = Math.min(rect.height / 1080, rect.width / 1440);
     const logicalOriginX = (rect.width - 1920 * scale) * 0.5;
     const safeRight = Math.floor(logicalOriginX + 365 * scale) - 6;
     const maxSafeWidth = Math.max(212, safeRight - inset);
     const width = Math.round(Math.min(maxSafeWidth, Math.max(216, Math.min(244, rect.width * 0.16))));
+    const dockRight = Boolean(latest?.dockRight);
+    const x = dockRight
+      ? Math.round(rect.x + rect.width - width - inset)
+      : Math.round(rect.x) + inset;
     const bounds = {
-      x: Math.round(rect.x) + inset,
+      x,
       y: Math.round(rect.y) + inset,
       width,
-      height: Math.min(height, Math.round(rect.height) - 2 * inset),
+      height: Math.max(80, Math.min(Math.round(height), Math.round(rect.height) - 2 * inset)),
     };
     const current = panel.getBounds();
     if (Object.keys(bounds).some(key => current[key] !== bounds[key])) panel.setBounds(bounds);
-    if (!panel.isVisible()) panel.showInactive();
+    if (!panel.isVisible()) {
+      panel.showInactive();
+      panel.setAlwaysOnTop(true, 'screen-saver');
+    } else if (process.platform === 'win32') {
+      panel.setAlwaysOnTop(true, 'screen-saver');
+    }
     if (stopRect && latest.automatic) {
       hitTest();
       if (!pointerTimer) {

@@ -168,7 +168,7 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
       draw_extra_delay_per_card_seconds: 0.2,
       discover_target_delay_seconds: 0.3,
     });
-    message.info('已填入 macOS 推荐动画等待时间，点击「保存等待时间」生效');
+    message.info('已填入推荐动画等待时间，点击「保存等待时间」生效');
   };
 
   return (

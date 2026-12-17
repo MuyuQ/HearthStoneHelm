@@ -202,6 +202,7 @@ function InnerShell({
   // Startup initialization check: inspect OS permissions (Accessibility & Screen Recording)
   // AND runtime dependencies. If any prerequisite is missing, lock onto the Onboarding Guide!
   useEffect(() => {
+    if (showInitPage) return;
     let cancelled = false;
     const isMac = hostPlatform === 'darwin';
     (async () => {
@@ -243,7 +244,7 @@ function InnerShell({
     return () => {
       cancelled = true;
     };
-  }, [hostPlatform]);
+  }, [hostPlatform, showInitPage]);
 
   const isRunning = Boolean(status?.running || status?.starting);
   const view = useMemo(() => matchView(status, logs), [status, logs]);
@@ -253,7 +254,14 @@ function InnerShell({
   }, [connected, showInitPage, view, resolvedDark]);
 
   return (
-    <div style={{ minHeight: '100dvh', display: 'flex', flexDirection: 'column' }}>
+    <div
+      style={{
+        height: '100dvh',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+      }}
+    >
       {/* Native Cross-Platform Topbar (macOS hiddenInset traffic lights / Windows 11 titleBarOverlay) */}
       <header className={`hs-topbar ${topbarPlatformClass}`}>
         {/* Brand + Status Pill */}
@@ -445,48 +453,50 @@ function InnerShell({
         </Space>
       </header>
 
-      {/* Main Content Container */}
-      <main className="hs-main-container" style={{ width: '100%', flex: 1 }}>
-        {showInitPage ? (
-          <InitializationPage
-            onComplete={() => {
-              setShowInitPage(false);
-              void fetchStatus();
-              void fetchPilot();
-            }}
-          />
-        ) : (
-          <>
-            {activeTab === 'cockpit' && (
-              <RunCockpit
-                connected={connected}
-                status={status}
-                logs={logs}
-                view={view}
-                pilotInfo={pilotInfo}
-                onRefreshStatus={fetchStatus}
-                onRefreshPilot={fetchPilot}
-                onClearLocalLogs={() => setLogs([])}
-                onOpenInitPage={() => setShowInitPage(true)}
-              />
-            )}
-            {activeTab === 'surrender' && (
-              <SurrenderPanel status={status} onRefreshStatus={fetchStatus} />
-            )}
-            {activeTab === 'human' && (
-              <HumanizationPanel status={status} onRefreshStatus={fetchStatus} />
-            )}
-            {activeTab === 'system' && (
-              <ScheduleSystemPanel
-                status={status}
-                pilotInfo={pilotInfo}
-                onRefreshStatus={fetchStatus}
-                onRefreshPilot={fetchPilot}
-              />
-            )}
-          </>
-        )}
-      </main>
+      {/* Scrollable Main Content Viewport (starts below fixed 56px topbar so Windows scrollbar never overlaps titleBarOverlay close button) */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+        <main className="hs-main-container" style={{ width: '100%' }}>
+          {showInitPage ? (
+            <InitializationPage
+              onComplete={() => {
+                setShowInitPage(false);
+                void fetchStatus();
+                void fetchPilot();
+              }}
+            />
+          ) : (
+            <>
+              {activeTab === 'cockpit' && (
+                <RunCockpit
+                  connected={connected}
+                  status={status}
+                  logs={logs}
+                  view={view}
+                  pilotInfo={pilotInfo}
+                  onRefreshStatus={fetchStatus}
+                  onRefreshPilot={fetchPilot}
+                  onClearLocalLogs={() => setLogs([])}
+                  onOpenInitPage={() => setShowInitPage(true)}
+                />
+              )}
+              {activeTab === 'surrender' && (
+                <SurrenderPanel status={status} onRefreshStatus={fetchStatus} />
+              )}
+              {activeTab === 'human' && (
+                <HumanizationPanel status={status} onRefreshStatus={fetchStatus} />
+              )}
+              {activeTab === 'system' && (
+                <ScheduleSystemPanel
+                  status={status}
+                  pilotInfo={pilotInfo}
+                  onRefreshStatus={fetchStatus}
+                  onRefreshPilot={fetchPilot}
+                />
+              )}
+            </>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

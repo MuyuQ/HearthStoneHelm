@@ -155,6 +155,7 @@ export interface StatusSnapshot {
   server_time: string;
   uptime_seconds: number;
   version: { name: string; version: string; label: string };
+  is_admin?: boolean;
   running: boolean;
   starting: boolean;
   phase: 'idle' | 'waiting' | 'playing' | 'stopping' | 'finished' | string;
@@ -201,6 +202,19 @@ export interface StatusSnapshot {
   delays: DelaysConfig;
   strategy: { key: string; label: string };
   strategy_options: StrategyOption[];
+  box_dom?: {
+    enabled: boolean;
+    port?: number;
+    dom_only?: boolean;
+    ocr_fallback?: boolean;
+    exe_path?: string;
+  };
+  box_status?: {
+    running: boolean;
+    cdp_ready: boolean;
+    port: number;
+    exe_path: string;
+  };
   config: { name: string; log_root: string };
   last_error: string | null;
   last_summary: string | null;
@@ -209,6 +223,32 @@ export interface StatusSnapshot {
   theme_mode?: ThemeMode | null;
   live_services?: LiveServiceItem[];
   permissions?: MacPermissionsState;
+}
+
+export interface RegionsPreviewResponse {
+  ok: boolean;
+  error?: string;
+  image?: string;
+  width?: number;
+  height?: number;
+  dpi?: number;
+  checks?: Array<{
+    key: string;
+    label: string;
+    status: 'ok' | 'warn' | 'fail' | string;
+    detail: string;
+    hint?: string;
+    required?: boolean;
+  }>;
+  regions?: Array<{
+    key: string;
+    label: string;
+    box: number[];
+    screen_box?: number[];
+    in_bounds?: boolean;
+    color?: string;
+  }>;
+  generated_at?: string;
 }
 
 export interface HearthPilotEndpointInfo {
@@ -252,6 +292,7 @@ export interface EnvComponentStatus {
 }
 
 export interface EnvStatusResponse {
+  pilot_ready?: boolean;
   ok: boolean;
   ready: boolean;
   project_root: string;

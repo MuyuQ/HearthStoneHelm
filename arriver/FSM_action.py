@@ -60,6 +60,7 @@ def strategy_class(key=None):
 
 _decision_engine = None
 _decision_engine_strategy = None
+box_stop_reason = ""
 
 
 def get_decision_engine(strategy_key=None):
@@ -77,10 +78,37 @@ def get_decision_engine(strategy_key=None):
     return _decision_engine
 
 
+def _box_recommendation_inputs(config, parser, settings):
+    from src.box_api.dom_capture import DomOnlyCapture
+    from src.box_api.reader import BATTLE_REQUIRED_HINTS, BoxApiRecommendationReader, BoxDomSource
+    from src.capture.desktop_capture import DesktopCapture
+
+    source = None
+    if settings["enabled"]:
+        source = BoxDomSource(port=settings["port"], timeout=settings["read_timeout_seconds"])
+
+    def build(roi, reader, hints):
+        capture = DesktopCapture(config, roi=roi)
+        if source is None:
+            return capture, reader
+        if settings["dom_only"]:
+            capture = DomOnlyCapture(config, roi=roi, ocr_capture=capture)
+        return capture, BoxApiRecommendationReader(
+            config, fallback=reader, source=source, required_hints=hints,
+            text_normalizer=parser.normalize_action_text,
+            stable_interval_seconds=settings["stable_interval_seconds"],
+            allow_ocr_fallback=settings["ocr_fallback"],
+        )
+
+    turn = build(config.recommendation_roi, recommendation_reader, BATTLE_REQUIRED_HINTS)
+    mulligan = build(config.mulligan_recommendation_roi, mulligan_reader, ("替换", "保留全部卡牌"))
+    return turn, mulligan
+
+
 def decision_engine_win_rate():
     """Latest win probability in [0, 100] from the active DecisionEnginePort."""
     engine = _decision_engine
-    if engine is None:
+    if engine is None or getattr(recommendation_flow, "box_ai", False):
         return None
     getter = getattr(engine, "win_prob_percent", None)
     if callable(getter):
@@ -94,7 +122,7 @@ def decision_engine_win_rate():
 def decision_engine_win_rate_for_turn(turn: int):
     """Turn-synchronized win probability in [0, 100] for `turn` (None until evaluated this turn)."""
     engine = _decision_engine
-    if engine is None:
+    if engine is None or getattr(recommendation_flow, "box_ai", False):
         return None
     getter = getattr(engine, "win_prob_for_turn", None)
     if callable(getter):
@@ -462,7 +490,7 @@ def _local_mulligan_chooser(state):
 
 
 def _build_box_fallback():
-    """Windows 盒子层已移除，固定返回 None。"""
+    """旧版规则卡组兜底已由 HearthPilot 替代，默认不启用本地规则兜底。"""
     return None
 
 
@@ -504,14 +532,36 @@ def initialize_recommendation_automation():
     _box_dom_mulligan_dumped = False
     _box_dom_ocr_fallback = False
 
-    engine = get_decision_engine()
-    engine.reset_game()
+    strategy = strategy_setting()
+    box_ai = uses_box_ai(strategy)
+    engine = None
+    active_reader = active_mulligan_reader = None
+    if box_ai:
+        settings = box_dom_settings()
+        (recommendation_capture, active_reader), (mulligan_capture, active_mulligan_reader) = (
+            _box_recommendation_inputs(recommendation_config, recommendation_parser, settings))
+        _box_dom_ocr_fallback = not settings["enabled"] or settings["ocr_fallback"]
+        if settings["enabled"]:
+            _box_dom_dom_only = settings["dom_only"]
+            _box_dom_dom_reader = active_reader
+            _box_dom_mulligan_reader = active_mulligan_reader
+    else:
+        engine = get_decision_engine(strategy)
+        engine.reset_game()
 
-    def _unused_box_mulligan():
-        raise RuntimeError("box_layer_removed")
+    def read_box_mulligan():
+        evidence = active_mulligan_reader.read(
+            lambda: mulligan_capture.capture(ocr_panel_ok=True),
+            mulligan_capture.crop_recommendation,
+        )
+        action = recommendation_parser.parse(
+            evidence, log_state.game_num_turns_in_play, log_state.revision)
+        if action.action != ActionKind.MULLIGAN:
+            raise RuntimeError("recommendation_is_not_mulligan")
+        return action
 
     auto_mulligan_flow = MulliganFlow(
-        click, _unused_box_mulligan, _automation_state,
+        click, read_box_mulligan, _automation_state,
         action_context=click.hearthstone_action_session,
         stopped=shutdown_event.is_set,
         first_delay=recommendation_config.mulligan_post_ocr_delay_seconds,
@@ -527,28 +577,28 @@ def initialize_recommendation_automation():
         _custom_delays = {}
     _eff_post_delay = (
         recommendation_config.post_action_delay_seconds
-        if "post_action_delay_seconds" in _custom_delays
+        if box_ai or "post_action_delay_seconds" in _custom_delays
         else min(0.10, float(recommendation_config.post_action_delay_seconds))
     )
     _eff_draw_delay = (
         recommendation_config.draw_extra_delay_per_card_seconds
-        if "draw_extra_delay_per_card_seconds" in _custom_delays
+        if box_ai or "draw_extra_delay_per_card_seconds" in _custom_delays
         else min(0.15, float(recommendation_config.draw_extra_delay_per_card_seconds))
     )
     _eff_retry_delay = (
         recommendation_config.unconfirmed_retry_delay_seconds
-        if "unconfirmed_retry_delay_seconds" in _custom_delays
+        if box_ai or "unconfirmed_retry_delay_seconds" in _custom_delays
         else min(0.45, float(recommendation_config.unconfirmed_retry_delay_seconds))
     )
     _eff_result_timeout = (
         recommendation_config.result_timeout_seconds
-        if "result_timeout_seconds" in _custom_delays
+        if box_ai or "result_timeout_seconds" in _custom_delays
         else min(2.0, float(recommendation_config.result_timeout_seconds))
     )
     recommendation_flow = RecommendationFlow(
-        capture=None,
-        reader=None,
-        parser=None,
+        capture=recommendation_capture,
+        reader=active_reader,
+        parser=recommendation_parser if box_ai else None,
         state_supplier=_automation_state_with_revision,
         adapter=RecommendationAdapter(),
         validator=recommendation_validator,
@@ -562,10 +612,10 @@ def initialize_recommendation_automation():
         draw_extra_delay_per_card=_eff_draw_delay,
         post_action_pause=_human_like_post_action_pause,
         stopped=shutdown_event.is_set,
-        box_ai=False,
+        box_ai=box_ai,
         planner=engine,
         joint=False,
-        strategy_name=strategy_setting(),
+        strategy_name=strategy,
         fallback_planner=None,
         fallback_enabled=False,
     )
@@ -1080,6 +1130,7 @@ def init():
     global _rank_stop_triggered, _rank_stop_stop_reason
     global _rank_last_read
     global _keep_score_count
+    global box_stop_reason
 
     old_log_iter = log_iter
     if old_log_iter is not None and hasattr(old_log_iter, "close"):
@@ -1123,6 +1174,7 @@ def init():
     except Exception:
         pass
     shutdown_event.clear()
+    box_stop_reason = ""
     initialize_recommendation_automation()
     click.center_mouse()
 
@@ -1854,6 +1906,16 @@ def check_hearthstone_liveness():
 
     ``log_stale_warn``（提前告警，非致命）在这里只写日志，不改状态。
     """
+    global quitting_flag, box_stop_reason
+    if getattr(recommendation_flow, "box_ai", False):
+        from src.box_api.health import box_health, box_health_error
+
+        box_stop_reason = box_health_error(box_health())
+        if box_stop_reason:
+            error_print(box_stop_reason)
+            quitting_flag = True
+            shutdown_event.set()
+            return {"fatal": True, "message": box_stop_reason}
     try:
         event = hearthstone_liveness.check(
             in_game=FSM_state in _LIVENESS_IN_GAME_STATES,

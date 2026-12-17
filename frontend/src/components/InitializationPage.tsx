@@ -54,6 +54,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
 }) => {
   const { message } = AntdApp.useApp();
   const isMac = detectHostPlatform() === 'darwin';
+  const isWindows = detectHostPlatform() === 'win32';
 
   const [envStatus, setEnvStatus] = useState<EnvStatusResponse | null>(null);
   const [perms, setPerms] = useState<MacPermissionsState>({
@@ -72,79 +73,88 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
   const logBoxRef = useRef<HTMLDivElement | null>(null);
   const hadUnreadyOnceRef = useRef<boolean>(false);
   const autoCompletedRef = useRef<boolean>(false);
+  const probingRef = useRef<boolean>(false);
+  const usingElectronIpcRef = useRef<boolean>(false);
 
   const probeAll = useCallback(async () => {
-    let nextEnv: EnvStatusResponse | null = null;
-    let nextPerms: MacPermissionsState = {
-      accessibility: !isMac,
-      screen: !isMac,
-    };
-
-    // In Electron on macOS, always query Electron main process TCC status as source of truth
-    if (isMac && window.hsDesktop?.checkMacPermissions) {
-      try {
-        const p = await window.hsDesktop.checkMacPermissions();
-        nextPerms = {
-          accessibility: Boolean(p.accessibility),
-          screen: Boolean(p.screen),
-        };
-      } catch {
-        nextPerms = { accessibility: false, screen: false };
-      }
-    }
-
+    if (probingRef.current) return null;
+    probingRef.current = true;
     try {
-      const res = await api.getEnvStatus();
-      nextEnv = res;
-      setUsingElectronIpc(false);
-      if (isMac && !window.hsDesktop?.checkMacPermissions && res.permissions) {
-        nextPerms = {
-          accessibility: Boolean(res.permissions.accessibility),
-          screen: Boolean(res.permissions.screen),
-        };
-      }
-    } catch {
-      if (window.hsDesktop?.probeEnv) {
-        const ipcRes = await window.hsDesktop.probeEnv();
-        nextEnv = ipcRes;
-        setUsingElectronIpc(true);
-      }
-    }
+      let nextEnv: EnvStatusResponse | null = null;
+      let nextPerms: MacPermissionsState = {
+        accessibility: !isMac,
+        screen: !isMac,
+      };
+      let nextUsingIpc = usingElectronIpcRef.current;
 
-    if (nextEnv) setEnvStatus(nextEnv);
-    setPerms(nextPerms);
+      // In Electron on macOS, always query Electron main process TCC status as source of truth
+      if (isMac && window.hsDesktop?.checkMacPermissions) {
+        try {
+          const p = await window.hsDesktop.checkMacPermissions();
+          nextPerms = {
+            accessibility: Boolean(p.accessibility),
+            screen: Boolean(p.screen),
+          };
+        } catch {
+          nextPerms = { accessibility: false, screen: false };
+        }
+      }
 
-    const permsReady = !isMac || (nextPerms.accessibility && nextPerms.screen);
-    const depsReady = Boolean(nextEnv?.ready);
-    if (!permsReady || !depsReady) {
-      hadUnreadyOnceRef.current = true;
-    } else if (hadUnreadyOnceRef.current && !autoCompletedRef.current) {
-      autoCompletedRef.current = true;
-      message.success('系统授权与运行依赖已全部就绪，正在进入炉石星舵主界面…');
-      setTimeout(() => {
-        void (async () => {
-          setEnteringCockpit(true);
-          try {
-            if (usingElectronIpc && window.hsDesktop?.enterCockpit) {
-              await window.hsDesktop.enterCockpit();
+      try {
+        const res = await api.getEnvStatus();
+        nextEnv = res;
+        nextUsingIpc = false;
+        usingElectronIpcRef.current = false;
+        setUsingElectronIpc(false);
+        if (isMac && !window.hsDesktop?.checkMacPermissions && res.permissions) {
+          nextPerms = {
+            accessibility: Boolean(res.permissions.accessibility),
+            screen: Boolean(res.permissions.screen),
+          };
+        }
+      } catch {
+        if (window.hsDesktop?.probeEnv) {
+          const ipcRes = await window.hsDesktop.probeEnv();
+          nextEnv = ipcRes;
+          nextUsingIpc = true;
+          usingElectronIpcRef.current = true;
+          setUsingElectronIpc(true);
+        }
+      }
+
+      if (nextEnv) setEnvStatus(nextEnv);
+      setPerms(nextPerms);
+
+      const permsReady = !isMac || (nextPerms.accessibility && nextPerms.screen);
+      const depsReady = Boolean(nextEnv?.ready);
+      if (!permsReady || !depsReady) {
+        hadUnreadyOnceRef.current = true;
+      } else if (hadUnreadyOnceRef.current && !autoCompletedRef.current) {
+        autoCompletedRef.current = true;
+        message.success('运行环境已就绪，正在进入炉石星舵主界面…');
+        setTimeout(() => {
+          void (async () => {
+            setEnteringCockpit(true);
+            try {
+              if (nextUsingIpc && window.hsDesktop?.enterCockpit) {
+                await window.hsDesktop.enterCockpit();
+              }
+            } finally {
+              setEnteringCockpit(false);
+              onComplete();
             }
-          } finally {
-            setEnteringCockpit(false);
-            onComplete();
-          }
-        })();
-      }, 700);
-    }
+          })();
+        }, 700);
+      }
 
-    return { env: nextEnv, perms: nextPerms };
-  }, [isMac, message, onComplete, usingElectronIpc]);
+      return { env: nextEnv, perms: nextPerms };
+    } finally {
+      probingRef.current = false;
+    }
+  }, [isMac, message, onComplete]);
 
   useEffect(() => {
     void probeAll();
-    const timer = window.setInterval(() => {
-      void probeAll();
-    }, 1500);
-    return () => window.clearInterval(timer);
   }, [probeAll]);
 
   useEffect(() => {
@@ -170,6 +180,17 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
   const allReady = permsReady && depsReady;
   const mirrorList = envStatus?.mirrors?.length ? envStatus.mirrors : DEFAULT_MIRRORS;
   const depError = ipcError || envStatus?.installer?.last_error || null;
+
+  // Poll only while waiting on macOS TCC toggles or streaming HTTP installer progress.
+  // Never spawn overlapping probe subprocesses when Windows is idle or Electron IPC install is running.
+  const shouldPoll = (isMac && !permsReady) || (isDepInstalling && !usingElectronIpc);
+  useEffect(() => {
+    if (!shouldPoll) return;
+    const timer = window.setInterval(() => {
+      void probeAll();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [shouldPoll, probeAll]);
 
   const currentStep = !permsReady ? 0 : !depsReady ? 1 : 2;
 
@@ -200,23 +221,27 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
     }
   };
 
-  const handleInstallDeps = async () => {
+  const handleInstallDeps = async (boxOnly = false) => {
     if (!permsReady) {
       message.warning('请先完成第 1 步系统权限授权，再下载运行依赖');
       return;
     }
     setIpcError(null);
-    if (usingElectronIpc && window.hsDesktop?.installEnv) {
+    if (usingElectronIpcRef.current && window.hsDesktop?.installEnv) {
       setInstallingDeps(true);
-      setIpcLogs([`>>> 已选择镜像源 (${mirror})，开始自动下载并配置运行依赖…`]);
+      setIpcLogs([
+        `>>> 已选择镜像源 (${mirror})，开始安装${boxOnly ? ' Windows 盒子模式运行依赖' : '操作层与 HearthPilot 环境'}…`,
+      ]);
       try {
-        const res = await window.hsDesktop.installEnv(mirror);
+        const res = await window.hsDesktop.installEnv(mirror, boxOnly);
         await probeAll();
         if (!res.ready && res.error) {
           setIpcError(res.error);
           message.error(`依赖安装未完全通过：${res.error}`);
         } else if (res.ready) {
-          message.success('核心运行与推理依赖已全部安装完成！');
+          message.success(
+            boxOnly ? 'Windows 盒子模式运行依赖已安装完成！' : '核心运行与推理依赖已全部安装完成！'
+          );
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -230,7 +255,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
 
     setInstallingDeps(true);
     try {
-      const res = await api.installEnv(mirror, false);
+      const res = await api.installEnv(mirror, false, boxOnly);
       if (!res.ok) {
         message.error(res.error || '启动依赖安装失败');
       } else {
@@ -294,7 +319,15 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                 欢迎使用炉石星舵（HearthStoneHelm）
               </Title>
               <Text type="secondary" style={{ fontSize: 13 }}>
-                按顺序完成 <strong>① 系统权限授权</strong> → <strong>② 一键下载运行与推理依赖</strong>，全部绿灯后即可自动进入主界面。
+                {isWindows ? (
+                  <>
+                    选择镜像源并安装所需运行环境（<strong>仅用炉石盒子</strong>可跳过 HearthPilot 推理依赖），就绪后即可进入主界面。
+                  </>
+                ) : (
+                  <>
+                    按顺序完成 <strong>① 系统权限授权</strong> → <strong>② 一键下载运行与推理依赖</strong>，全部绿灯后即可自动进入主界面。
+                  </>
+                )}
               </Text>
             </div>
 
@@ -625,7 +658,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                     </Space>
                     <div style={{ marginTop: 4, fontSize: 12.5, color: 'var(--hs-text-secondary)' }}>
                       {depsReady
-                        ? '操作层 Python 3.12、PyTorch (MPS)、.NET 10 SDK、FasterStone 模拟器与 HearthPilot 权重均已就绪。'
+                        ? envStatus?.summary
                         : !permsReady
                           ? '请先完成上方第 1 步系统权限授权，通过后将自动解锁镜像源选择与一键下载。'
                           : '自动配置操作层 Python 3.12 虚拟环境、HearthPilot 推理框架（PyTorch）、.NET 10 SDK、FasterStone 模拟器与模型权重。'}
@@ -633,7 +666,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   </div>
                 </div>
 
-                {!depsReady && (
+                {(!depsReady || (isWindows && !envStatus?.pilot_ready)) && (
                   <Space size={8} wrap>
                     <Select
                       size="middle"
@@ -646,6 +679,11 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                         label: m.label,
                       }))}
                     />
+                    {isWindows && !depsReady && (
+                      <Button disabled={isDepInstalling} onClick={() => void handleInstallDeps(true)}>
+                        仅安装盒子模式
+                      </Button>
+                    )}
                     <Button
                       type="primary"
                       disabled={!permsReady}
@@ -653,14 +691,14 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                       loading={isDepInstalling}
                       onClick={() => void handleInstallDeps()}
                     >
-                      {isDepInstalling ? '正在自动安装…' : '一键下载并安装依赖'}
+                      {isDepInstalling ? '正在自动安装…' : isWindows ? '安装 HearthPilot 环境' : '一键下载并安装依赖'}
                     </Button>
                   </Space>
                 )}
               </div>
 
               {/* Per-component live checklist */}
-              {components.length > 0 && !depsReady && (
+              {components.length > 0 && (!depsReady || (isWindows && !envStatus?.pilot_ready)) && (
                 <div
                   style={{
                     marginTop: 12,
@@ -672,26 +710,46 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   {components.map((comp) => (
                     <div
                       key={comp.key}
+                      title={comp.detail || comp.label}
                       style={{
                         padding: '8px 11px',
                         borderRadius: 9,
                         background: 'var(--hs-card-bg)',
                         border: '1px solid var(--hs-shell-ring)',
                         display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
+                        flexDirection: 'column',
+                        gap: 4,
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ fontWeight: 600 }}>{comp.label}</span>
-                      <Tag
-                        bordered={false}
-                        color={comp.ready ? 'success' : comp.optional ? 'default' : 'warning'}
-                        style={{ margin: 0, fontSize: 11 }}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
                       >
-                        {comp.ready ? '就绪' : comp.optional ? '可选' : '待下载'}
-                      </Tag>
+                        <span style={{ fontWeight: 600 }}>{comp.label}</span>
+                        <Tag
+                          bordered={false}
+                          color={comp.ready ? 'success' : comp.optional ? 'default' : 'warning'}
+                          style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
+                        >
+                          {comp.ready ? '就绪' : comp.optional ? '可选' : '待下载'}
+                        </Tag>
+                      </div>
+                      {!comp.ready && comp.detail && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--hs-text-secondary)',
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {comp.detail}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -703,11 +761,15 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   showIcon
                   style={{ marginTop: 12, borderRadius: 10 }}
                   message={`依赖安装遇到问题：${depError}`}
-                  description="可切换其他镜像源（清华 TUNA / 中科大 USTC / 官方源）后再次点击「一键下载并安装依赖」。"
+                  description={
+                    isWindows
+                      ? '可切换其他镜像源（清华 TUNA / 中科大 USTC / 官方源）后重试「仅安装盒子模式」或「安装 HearthPilot 环境」。'
+                      : '可切换其他镜像源（清华 TUNA / 中科大 USTC / 官方源）后再次点击「一键下载并安装依赖」。'
+                  }
                 />
               )}
 
-              {(isDepInstalling || logs.length > 0) && !depsReady && (
+              {(isDepInstalling || logs.length > 0) && (
                 <div
                   ref={logBoxRef}
                   style={{
@@ -758,7 +820,9 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   <Text type="secondary" style={{ fontSize: 12.5 }}>
                     {!permsReady
                       ? '第 1 步：请先开启上方两项 macOS 系统权限。'
-                      : '第 2 步：点击「一键下载并安装依赖」，全部就绪后自动进入主界面。'}
+                      : isWindows
+                        ? '第 2 步：点击「仅安装盒子模式」或「安装 HearthPilot 环境」，就绪后自动进入主界面。'
+                        : '第 2 步：点击「一键下载并安装依赖」，全部就绪后自动进入主界面。'}
                   </Text>
                 </>
               )}

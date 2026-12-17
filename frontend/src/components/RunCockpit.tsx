@@ -4,6 +4,7 @@ import {
   App as AntdApp,
   Button,
   Input,
+  Modal,
   Popconfirm,
   Progress,
   Segmented,
@@ -44,6 +45,7 @@ import {
   type HearthPilotEndpointInfo,
   type LiveServiceItem,
   type LogEntry,
+  type RegionsPreviewResponse,
   type StatusSnapshot,
 } from '../types';
 
@@ -91,17 +93,34 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const terminalRef = useRef<HTMLDivElement | null>(null);
 
   const hostPlatform = useMemo(() => detectHostPlatform(), []);
+  const isMac = hostPlatform === 'darwin';
+  const isWin = hostPlatform === 'win32';
   const stopHotkeyTag = status?.hotkey_label || 'Ctrl+Q';
   const stopHotkeySpaced = stopHotkeyTag.replace('+', ' + ');
+  const supportsBox = Boolean(
+    !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
+  );
+  const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot'>(
+    'hearthpilot'
+  );
+  const [regionModalOpen, setRegionModalOpen] = useState(false);
+  const [regionLoading, setRegionLoading] = useState(false);
+  const [regionPreview, setRegionPreview] = useState<RegionsPreviewResponse | null>(null);
+  const boxSelected = supportsBox && (decisionMode === 'box_ocr' || decisionMode === 'box_dom');
+  const startStrategy = boxSelected ? 'hsbox' : selectedDeck;
 
-  const lastServerKeyRef = useRef<string>('');
   useEffect(() => {
-    const serverKey = status?.strategy?.key || '';
-    if (serverKey && (!selectedDeck || serverKey !== lastServerKeyRef.current)) {
-      lastServerKeyRef.current = serverKey;
-      setSelectedDeck(serverKey);
+    if (isMac) {
+      setDecisionMode('hearthpilot');
     }
-  }, [status?.strategy?.key, selectedDeck]);
+    const serverKey = status?.strategy?.key || '';
+    if (!isMac && serverKey === 'hsbox') {
+      setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
+    } else if (serverKey.startsWith('hearthpilot:')) {
+      setSelectedDeck(serverKey);
+      setDecisionMode('hearthpilot');
+    }
+  }, [isMac, status?.strategy?.key, status?.box_dom?.enabled]);
 
   const strategyOptions = useMemo(() => {
     return (status?.strategy_options || []).filter((o) => o.key.startsWith('hearthpilot:'));
@@ -123,20 +142,109 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
 
   const handleSelectDeck = async (nextKey: string) => {
     if (advising) return;
-    setSelectedDeck(nextKey);
-    setCopiedDeckCode(false);
-    lastServerKeyRef.current = nextKey;
     try {
       const res = await api.saveStrategy(nextKey);
       if (!res.ok) {
         message.error(res.error || '切换策略套牌失败');
       } else {
-        const clean = nextKey.replace(/^hearthpilot:/, '');
-        message.success(`已切换策略套牌为「${clean}」`);
+        if (nextKey === 'hsbox') {
+          setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
+        } else {
+          setDecisionMode('hearthpilot');
+          setSelectedDeck(nextKey);
+          setCopiedDeckCode(false);
+        }
         await onRefreshStatus();
       }
     } catch (err) {
       message.error(err instanceof Error ? err.message : '切换套牌异常');
+    }
+  };
+
+  const handleSelectDecisionMode = async (nextMode: 'box_ocr' | 'box_dom' | 'hearthpilot') => {
+    if (isMac || isRunning || advising || busyAction) return;
+    setBusyAction('switch_mode');
+    try {
+      if (nextMode === 'box_ocr' || nextMode === 'box_dom') {
+        const domEnabled = nextMode === 'box_dom';
+        const resDom = await api.setBoxDom(domEnabled);
+        if (!resDom.ok) {
+          message.error(resDom.error || '切换盒子读取模式失败');
+          return;
+        }
+        const resStrat = await api.saveStrategy('hsbox');
+        if (!resStrat.ok) {
+          message.error(resStrat.error || '切换到盒子模式失败');
+          return;
+        }
+        setDecisionMode(nextMode);
+        message.success(
+          domEnabled ? '已切换至「盒子 DOM」模式' : '已切换至「盒子 OCR」模式'
+        );
+        await onRefreshStatus();
+      } else {
+        setDecisionMode('hearthpilot');
+        const targetDeck = selectedDeck || strategyOptions[0]?.key || '';
+        if (targetDeck) {
+          const res = await api.saveStrategy(targetDeck);
+          if (!res.ok) {
+            message.error(res.error || '切换到 HearthPilot 模式失败');
+            return;
+          }
+          setSelectedDeck(targetDeck);
+          await onRefreshStatus();
+        }
+        message.success('已切换至「HearthPilot」模式');
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '切换模式异常');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLaunchBox = async () => {
+    setBusyAction('launch_box');
+    const mode = decisionMode === 'box_dom' ? 'dom' : 'ocr';
+    try {
+      const res = await api.launchBox(mode, true);
+      if (!res.ok) {
+        message.error(res.error || '启动炉石盒子失败');
+      } else {
+        message.success(res.message || '炉石盒子已就绪');
+      }
+      await onRefreshStatus();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '启动炉石盒子异常');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAlignWindow = async () => {
+    setBusyAction('align_window');
+    try {
+      const res = await api.alignHearthstoneWindow(1920, 1080);
+      if (!res.ok) {
+        message.error(res.error || '对齐 1920×1080 失败');
+      } else {
+        message.success(res.message || '炉石窗口已对齐 1920×1080');
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '窗口对齐请求异常');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRelaunchAsAdmin = async () => {
+    if (!window.hsDesktop?.relaunchAsAdmin) {
+      message.info('请右键应用图标，选择「以管理员身份运行」。');
+      return;
+    }
+    const res = await window.hsDesktop.relaunchAsAdmin();
+    if (!res.ok && res.error) {
+      message.warning(res.error);
     }
   };
 
@@ -171,13 +279,13 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   };
 
   const executeStart = async () => {
-    if (!selectedDeck || !selectedDeck.startsWith('hearthpilot:')) {
+    if (!boxSelected && !selectedDeck.startsWith('hearthpilot:')) {
       message.warning('请先从列表中选择一套训练卡组');
       return;
     }
     setBusyAction('start');
     try {
-      const res = await api.start(selectedDeck);
+      const res = await api.start(startStrategy);
       if (!res.ok) {
         message.error(res.error || '启动挂机失败');
       } else {
@@ -188,6 +296,34 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       message.error(err instanceof Error ? err.message : '启动请求异常');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleCalibrateBox = async () => {
+    try {
+      const res = await api.calibrateBox();
+      if (!res.ok) message.error(res.error || '无法打开校准窗口');
+      else message.success(res.message || '校准窗口已启动，拖框对齐后按 S 保存');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '无法打开校准窗口');
+    }
+  };
+
+  const handleCheckRegions = async () => {
+    setRegionModalOpen(true);
+    setRegionLoading(true);
+    try {
+      const res = await api.fetchRegions();
+      setRegionPreview(res);
+      if (!res.ok && res.error) {
+        message.error(res.error);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '区域校验截图失败';
+      setRegionPreview({ ok: false, error: msg });
+      message.error(msg);
+    } finally {
+      setRegionLoading(false);
     }
   };
 
@@ -430,6 +566,21 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
 
   return (
     <div>
+      {isWin && status && status.is_admin === false && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 14, borderRadius: 12 }}
+          message="当前未以管理员身份运行"
+          description="Windows 端鼠标自动点击、全局急停（Ctrl+Q）及启动炉石盒子均需要管理员权限。"
+          action={
+            <Button size="small" type="primary" onClick={() => void handleRelaunchAsAdmin()}>
+              以管理员重启
+            </Button>
+          }
+        />
+      )}
+
       {status?.last_error && (
         <Alert
           type="error"
@@ -441,11 +592,134 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         />
       )}
 
-      {/* Hero Command Deck: Left Deck Studio | Right Dual-Mode Action Dock */}
+      {/* Hero Command Deck: Left Mode & Deck Studio | Right Dual-Mode Action Dock */}
       <div className="hs-bezel">
         <div className="hs-bezel-inner">
           <div className="hs-command-hero">
-            {/* Left: Trained Deck Selector + Deck Code */}
+            {/* Left: Mode Selector + Box Controls OR Trained Deck Selector */}
+            <div style={{ minWidth: 0 }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  marginBottom: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div className="hs-eyebrow" style={{ marginBottom: 0 }}>
+                  <Brain size={14} weight="bold" style={{ color: 'var(--hs-accent)' }} />
+                  <span>决策模式</span>
+                </div>
+                <Tooltip title={isMac ? 'macOS 仅支持 HearthPilot 模式' : undefined}>
+                  <Select
+                    aria-label="决策模式"
+                    value={isMac ? 'hearthpilot' : decisionMode}
+                    disabled={isMac || isRunning || advising || Boolean(busyAction)}
+                    style={{ minWidth: 210, flex: '1 1 210px', maxWidth: 280 }}
+                    options={[
+                      { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
+                      { value: 'box_dom', label: '盒子 DOM', disabled: isMac },
+                      { value: 'hearthpilot', label: 'HearthPilot' },
+                    ]}
+                    onChange={(value) =>
+                      void handleSelectDecisionMode(
+                        value as 'box_ocr' | 'box_dom' | 'hearthpilot'
+                      )
+                    }
+                  />
+                </Tooltip>
+              </div>
+
+            {boxSelected ? (
+              <div
+                style={{
+                  padding: '14px 16px',
+                  borderRadius: 12,
+                  background: 'var(--hs-card-elevated)',
+                  border: '1px solid var(--hs-shell-ring)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}
+                >
+                  <Space size={6} wrap>
+                    <Tag
+                      bordered={false}
+                      color={status?.box_status?.running ? 'success' : 'warning'}
+                      style={{ margin: 0 }}
+                    >
+                      {status?.box_status?.running ? '炉石盒子已运行' : '炉石盒子未启动'}
+                    </Tag>
+                    {decisionMode === 'box_dom' && (
+                      <Tag
+                        bordered={false}
+                        color={status?.box_status?.cdp_ready ? 'success' : 'processing'}
+                        style={{ margin: 0 }}
+                      >
+                        {status?.box_status?.cdp_ready
+                          ? `DOM 端口 ${status?.box_status?.port || 9222} 就绪`
+                          : `DOM 端口 ${status?.box_status?.port || 9222} 未监听`}
+                      </Tag>
+                    )}
+                  </Space>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {decisionMode === 'box_dom'
+                      ? 'DOM 直读（自动 OCR 兜底）'
+                      : '纯 OCR 面板识别'}
+                  </Text>
+                </div>
+
+                <Space wrap size={8}>
+                  <Button
+                    type="primary"
+                    icon={<Play size={14} weight="fill" />}
+                    loading={busyAction === 'launch_box'}
+                    disabled={isRunning || advising}
+                    onClick={() => void handleLaunchBox()}
+                  >
+                    启动盒子
+                  </Button>
+                  <Button
+                    disabled={isRunning || advising || Boolean(busyAction)}
+                    onClick={() => void handleCalibrateBox()}
+                  >
+                    校准推荐区域
+                  </Button>
+                  <Button
+                    icon={<Crosshair size={14} />}
+                    loading={regionLoading}
+                    disabled={Boolean(busyAction)}
+                    onClick={() => void handleCheckRegions()}
+                  >
+                    校验区域
+                  </Button>
+                  <Button
+                    loading={busyAction === 'align_window'}
+                    disabled={isRunning || advising}
+                    onClick={() => void handleAlignWindow()}
+                  >
+                    对齐 1920×1080
+                  </Button>
+                </Space>
+
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  {decisionMode === 'box_dom'
+                    ? '点击「启动盒子」会自动以 9222 调试端口启动（或重启）网易炉石传说盒子；对局浮窗将自动停靠在炉石右上角避免遮挡左侧推荐面板。'
+                    : '点击「启动盒子」拉起网易炉石传说盒子，窗口保持 16:9（推荐 1920×1080）并校准推荐区域后即可开始挂机。'}
+                </Text>
+              </div>
+            ) : (
             <fieldset disabled={advising} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
               <div
                 style={{
@@ -597,6 +871,8 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 </div>
               )}
             </fieldset>
+            )}
+            </div>
 
             {/* Right: Dual-Mode Action Dock (Auto Operation vs Read-Only AI Hint) */}
             <div className="hs-action-dock">
@@ -636,7 +912,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                     <button
                       type="button"
                       className="hs-mode-cta is-auto"
-                      disabled={!selectedDeck || advising || busyAction === 'advisor' || !connected}
+                      disabled={!startStrategy || advising || Boolean(busyAction) || !connected}
                       onClick={() => void executeStart()}
                     >
                       <span className="hs-mode-icon">
@@ -650,7 +926,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                       </span>
                     </button>
 
-                    <button
+                    {!boxSelected && <button
                       type="button"
                       className={`hs-mode-cta is-hint ${advising ? 'is-active' : ''}`}
                       disabled={(!selectedDeck && !advising) || busyAction === 'start' || !connected}
@@ -671,7 +947,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                           {advising ? '浮窗运行中 · 点击关闭' : '只读推荐 · 不操作鼠标'}
                         </span>
                       </span>
-                    </button>
+                    </button>}
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
@@ -907,7 +1183,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                   weight="fill"
                   style={{ color: advising ? 'var(--hs-emerald)' : 'var(--hs-accent)' }}
                 />
-                <span>HearthPilot 实时策略决策链</span>
+                <span>{boxSelected ? '炉石盒子推荐' : 'HearthPilot 实时策略决策链'}</span>
               </div>
               <Space size={6}>
                 {advising && (
@@ -1197,6 +1473,93 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
           <span>随时按 {stopHotkeySpaced} 全局急停接管鼠标</span>
         </Space>
       </div>
+      <Modal
+        open={regionModalOpen}
+        onCancel={() => setRegionModalOpen(false)}
+        title="盒子 OCR 框选区域校验检测"
+        width={920}
+        footer={[
+          <Button key="align" loading={busyAction === 'align_window'} onClick={() => void handleAlignWindow()}>
+            对齐 1920×1080
+          </Button>,
+          <Button key="calib" disabled={isRunning || advising} onClick={() => void handleCalibrateBox()}>
+            打开校准窗口
+          </Button>,
+          <Button key="refresh" type="primary" loading={regionLoading} onClick={() => void handleCheckRegions()}>
+            重新截图校验
+          </Button>,
+        ]}
+      >
+        {regionLoading && !regionPreview ? (
+          <div style={{ padding: 24, textAlign: 'center' }}>
+            <Text type="secondary">正在截取当前炉石与盒子画面并执行框选区域校验……</Text>
+          </div>
+        ) : regionPreview?.error ? (
+          <Alert type="error" showIcon message="区域校验失败" description={regionPreview.error} />
+        ) : regionPreview ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Alert
+              type={regionPreview.ok ? 'success' : 'warning'}
+              showIcon
+              message={
+                regionPreview.ok
+                  ? '区域几何校验通过（请结合下方标注图确认绿框准确框住盒子推荐面板）'
+                  : '区域校验发现待修复项（请对齐 1920×1080 或打开校准窗口拖框后按 S 保存）'
+              }
+            />
+            {regionPreview.checks && regionPreview.checks.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {regionPreview.checks.map((item) => (
+                  <div
+                    key={item.key}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      padding: '6px 10px',
+                      borderRadius: 8,
+                      background: 'var(--hs-card-elevated)',
+                      border: '1px solid var(--hs-shell-ring)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <Text strong style={{ fontSize: 12.5 }}>{item.label}</Text>
+                      <Text style={{ fontSize: 12 }}>{item.detail}</Text>
+                      {item.hint && item.status !== 'ok' && (
+                        <Text type="secondary" style={{ fontSize: 11.5 }}>{item.hint}</Text>
+                      )}
+                    </div>
+                    <Tag
+                      bordered={false}
+                      color={item.status === 'ok' ? 'success' : item.status === 'fail' ? 'error' : 'warning'}
+                      style={{ margin: 0, flexShrink: 0 }}
+                    >
+                      {item.status === 'ok' ? '通过' : item.status === 'fail' ? '异常' : '提示'}
+                    </Tag>
+                  </div>
+                ))}
+              </div>
+            )}
+            {regionPreview.image && (
+              <div
+                style={{
+                  borderRadius: 10,
+                  overflow: 'hidden',
+                  border: '1px solid var(--hs-shell-ring)',
+                  background: '#0b0e14',
+                }}
+              >
+                <img
+                  src={regionPreview.image}
+                  alt="盒子 OCR 区域校验标注图"
+                  style={{ width: '100%', display: 'block' }}
+                />
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 };

@@ -136,6 +136,13 @@ class PaddleOcrAdapter:
                     external_click = _external_click_module()
                     sys.modules["click"] = external_click
                     click_replaced = True
+                    # Windows Paddle and PyTorch both ship OpenMP DLLs. If the
+                    # optional engine is installed, load PyTorch before Paddle.
+                    if sys.platform == "win32":
+                        try:
+                            import torch  # noqa: F401
+                        except ImportError:
+                            pass
                     from paddleocr import PaddleOCR
                     self.engine_factory = PaddleOCR
                 self.model_root.mkdir(parents=True, exist_ok=True)

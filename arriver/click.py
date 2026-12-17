@@ -168,11 +168,13 @@ SIDE_POINT_CANDIDATES = ((1700, 500), (1700, 400), (1700, 760), (1500, 520),
 
 
 def side_point(hearthstone_hwnd=0, preferred=None,
-               candidates=SIDE_POINT_CANDIDATES):
-    """挑一个真正落在炉石窗口上的辅助点（避开右上角日志浮窗等置顶窗口）。
+               candidates=SIDE_POINT_CANDIDATES, mapping=None):
+    """挑一个真正落在炉石窗口上的辅助点（客户区相对坐标，避开置顶日志浮窗）。
 
-    * 按「首选点 → 候选列表」顺序，用 point_targets_hearthstone（WindowFromPoint）
-      验证该位置最上层窗口属于炉石；
+    * 按「首选点 → 候选列表」顺序，换算到屏幕坐标后用 point_targets_hearthstone
+      （WindowFromPoint）验证该位置最上层窗口属于炉石；
+    * 返回值始终是**客户区相对坐标**（基准 1920×1080），供 left_click/right_click
+      使用；click_button 等屏幕坐标入口需再经 `_to_screen` 换算；
     * 全部不命中（炉石最小化/被完全遮挡）或拿不到 hwnd 时返回首选点作为诊断值；
       click_button 会在真正发送鼠标事件前再次校验，校验失败时不点击。
     """
@@ -187,9 +189,11 @@ def side_point(hearthstone_hwnd=0, preferred=None,
         return (0, 0)
     if not hearthstone_hwnd:
         return ordered[0]
+    active_map = mapping if mapping is not None else _display_mapping()
     for point in ordered:
         try:
-            if point_targets_hearthstone(point[0], point[1], hearthstone_hwnd):
+            sx, sy = _to_screen(point[0], point[1], active_map)
+            if point_targets_hearthstone(sx, sy, hearthstone_hwnd):
                 return point
         except Exception:
             break
@@ -691,8 +695,11 @@ def click_button(
         # consumed solely to activate it. Activate via the same harmless
         # right-side point used by cancel_click, then send the real action.
         # 该点必须真的落在炉石上：右上角日志浮窗会盖住固定坐标（见 side_point）。
-        activate_x, activate_y = side_point(hearthstone_hwnd,
-                                            preferred=(1700, 500))
+        active_map = mapping if mapping is not None else _display_mapping()
+        activate_cx, activate_cy = side_point(
+            hearthstone_hwnd, preferred=(1700, 500), mapping=active_map,
+        )
+        activate_x, activate_y = _to_screen(activate_cx, activate_cy, active_map)
         if not point_targets_hearthstone(
                 activate_x, activate_y, hearthstone_hwnd):
             return False

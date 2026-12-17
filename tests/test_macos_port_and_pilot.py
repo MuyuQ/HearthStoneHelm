@@ -675,6 +675,7 @@ def test_macos_hero_power_never_cancels_reticle_mid_gesture():
         patch.object(hs_click, "_send_physical_click", side_effect=fake_send),
         patch.object(hs_click, "rand_sleep", lambda _s: None),
         patch.object(hs_click, "park_mouse", lambda *_a, **_kw: None),
+        patch.object(hs_click, "_default_mouse_controller", return_value=object()),
         patch.object(hs_click, "_humanization_cfg", return_value=SimpleNamespace(enabled=False)),
     ):
         ex = ClickExecutor(click_module=hs_click, sleep_func=lambda _s: None)

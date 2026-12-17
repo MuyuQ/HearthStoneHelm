@@ -99,14 +99,28 @@ def _hearthpilot_tasklist_turn_ready(fsm) -> bool:
     try:
         getter = getattr(fsm, "get_decision_engine", None)
         engine = getter() if callable(getter) else None
+        if engine is not None:
+            sync_fn = getattr(engine, "sync_power_log", None)
+            if callable(sync_fn):
+                sync_fn()
         tracker = getattr(engine, "tracker", None)
         if tracker is None:
             return False
-        return bool(
+        if not (
             getattr(tracker, "has_task_list_stream", False)
             and tracker.is_our_main_turn()
             and tracker.client_animations_idle()
-        )
+        ):
+            return False
+        if getattr(tracker, "has_visual_step_stream", False):
+            wait_fn = getattr(tracker, "turn_start_wait_remaining", None)
+            if callable(wait_fn):
+                clock_fn = getattr(engine, "_clock", None)
+                now = float(clock_fn()) if callable(clock_fn) else float(time.monotonic())
+                rem = wait_fn(now, settle_delay=0.0)
+                if rem is None or rem > 0.0:
+                    return False
+        return True
     except Exception:
         return False
 

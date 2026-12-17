@@ -527,11 +527,11 @@ DEFAULT_BOX_FALLBACK = {
 #   ocr_fallback             ：OCR 兜底总开关（已用 DOM 替代的字段才受影响）：
 #                              True = DOM 读不到时退回截图 OCR；False = 严格 DOM，绝不截图
 DEFAULT_BOX_DOM = {
-    "enabled": False,
+    "enabled": sys.platform == "win32",
     "port": 9222,
     "stable_interval_seconds": 0.12,
     "read_timeout_seconds": 1.5,
-    "auto_start": True,
+    "auto_start": False,
     "restart_if_running": False,
     "exe_path": "",
     "dom_only": True,
@@ -656,8 +656,8 @@ def save_hearthpilot_settings(patch: dict) -> dict:
 
 
 def strategy_choices() -> dict:
-    """网页下拉框的全部选项：{key: 显示名}（从 HearthPilot 训练卡组列表中动态加载，绝不写死）。"""
-    choices: dict = {}
+    """推荐来源和 HearthPilot 的训练套牌。"""
+    choices = {STRATEGY_BOX: "炉石盒子"} if sys.platform == "win32" else {}
     try:
         from hslegend.adapters.hearthpilot.planner import list_strategy_labels
 
@@ -685,9 +685,14 @@ def strategy_label(key: str = None) -> str:
     return strategy_choices().get(key, str(key or ""))
 
 
-def uses_box_ai() -> bool:
-    """本独立项目已移除 Windows 炉石盒子层，始终走本地解耦推理引擎（False）。"""
-    return False
+def uses_box_ai(key: str | None = None) -> bool:
+    if sys.platform != "win32":
+        return False
+    if key is None:
+        key = _load_ui_config().get("strategy")
+        if isinstance(key, dict):
+            key = key.get("key")
+    return key == STRATEGY_BOX
 
 
 def strategy_options() -> list:
@@ -1802,13 +1807,13 @@ class RecommendationConfig:
     # 盒子面板完整区域（屏幕坐标 left, top, right, bottom）。
     # 覆盖左侧“打法参考A”推荐面板：宽 271，高 938。
     # 可通过 ui_config.json 的 recommendation_roi 覆盖（校准工具写入）。
-    recommendation_roi: tuple[int, int, int, int] = (7, 200, 202, 500)
+    recommendation_roi: tuple[int, int, int, int] = (7, 92, 202, 492)
 
     # 换牌阶段专用的推荐面板区域：比回合推荐区域更大，兼容最多 4 张留牌的
     # 建议（回合 OCR 仍用上面的小区域，避免放大截图拖慢每回合识别）。
     # 可通过 ui_config.json 的 mulligan_recommendation_roi 覆盖（校准工具写入）。
     # 默认按左侧整块面板给足：宽 271、高 770，可覆盖 4 条留牌。
-    mulligan_recommendation_roi: tuple[int, int, int, int] = (7, 200, 278, 970)
+    mulligan_recommendation_roi: tuple[int, int, int, int] = (7, 92, 278, 860)
 
     # ------------------------------------------------------------------ 稳定帧
     # 读取面板需连续 stable_frames 帧识别出相同文本才算稳（防动画中间帧）。
