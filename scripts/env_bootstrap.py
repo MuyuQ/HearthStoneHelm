@@ -1218,6 +1218,13 @@ class EnvInstallManager:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description="HearthStoneHelm + HearthPilot Environment Bootstrapper")
     parser.add_argument("--probe-json", action="store_true", help="Output environment status as JSON")
     parser.add_argument(
