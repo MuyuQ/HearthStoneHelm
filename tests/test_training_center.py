@@ -337,10 +337,13 @@ def test_paired_report_uses_intersection_even_when_paired_wins_are_zero(tmp_path
     outcomes = {"before_duel": [(1, 1, 0), (1, 2, 2)], "after_duel": [(1, 1, 1), (1, 2, -1)]}
 
     def duel(command, *, out_jsonl, **kwargs):
-        out_jsonl.write_text("".join(
-            json.dumps(dict(Seed=seed, Seat=seat, Winner=winner, Primary="直伤法", Opponent="防战")) + "\n"
-            for seed, seat, winner in outcomes[out_jsonl.stem]
-        ))
+        out_jsonl.write_text(
+            "".join(
+                json.dumps(dict(Seed=seed, Seat=seat, Winner=winner, Primary="直伤法", Opponent="防战")) + "\n"
+                for seed, seat, winner in outcomes[out_jsonl.stem]
+            ),
+            encoding="utf-8",
+        )
 
     monkeypatch.setattr(training_worker, "_run_dotnet_with_live_progress", duel)
     training_worker.run_paired_evaluation(
@@ -350,7 +353,7 @@ def test_paired_report_uses_intersection_even_when_paired_wins_are_zero(tmp_path
              decks_file="decks.json", device="cpu", games_per_model=4),
         lambda: False,
     )
-    report = json.loads((tmp_path / "eval_report.json").read_text())
+    report = json.loads((tmp_path / "eval_report.json").read_text(encoding="utf-8"))
     assert (report["valid_games"], report["before_wins"], report["after_wins"]) == (1, 0, 1)
     assert report["second_player"]["before_games"] == 0
     assert report["details"]["before"]["draws"] == 1
@@ -469,7 +472,7 @@ def test_round_comparison_uses_saved_matchups_and_500_games(monkeypatch, tmp_pat
         "before_model_id": f"{parent_id}:round:1", "after_model_id": parent_id,
         "scope": "run", "games_per_model": 500,
     })
-    spec = json.loads((svc._evals_dir / result["eval_id"] / "job.json").read_text())
+    spec = json.loads((svc._evals_dir / result["eval_id"] / "job.json").read_text(encoding="utf-8"))
     assert spec["before_checkpoint"] == str(run / "round-0001.pt")
     assert spec["after_checkpoint"] == str(run / "final.pt")
     assert (spec["games_per_model"], spec["primary_deck"], spec["opponent_label"]) == (500, "直伤法", "防战")
