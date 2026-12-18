@@ -1115,7 +1115,7 @@ function buildAppMenu() {
     },
     { type: 'separator' },
     {
-      label: '重新连接后台服务 (:8765)',
+      label: '重新连接后台服务',
       accelerator: 'Ctrl+Shift+R',
       click: async () => {
         if (!mainWindow) return;

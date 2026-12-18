@@ -511,7 +511,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       return [
         {
           key: 'backend',
-          label: '本地控制后端 (:8765)',
+          label: '本地控制后端',
           running: false,
           detail: '本地后台服务未启动或正在重连',
         },

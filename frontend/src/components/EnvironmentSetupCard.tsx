@@ -146,7 +146,7 @@ export const EnvironmentSetupCard: React.FC<EnvironmentSetupCardProps> = ({
           const res = await window.hsDesktop.installEnv(mirror);
           await fetchEnv();
           if (res.ready) {
-            message.success('运行环境全部配置完成，正在自动拉起 :8765 引擎进入作战中枢…');
+            message.success('运行环境全部配置完成，正在启动后台服务进入作战中枢…');
             onReadyChanged?.();
             if (window.hsDesktop.enterCockpit) {
               setTimeout(() => {
