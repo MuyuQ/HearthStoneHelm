@@ -253,6 +253,20 @@ CONFIG_PATH = ROOT / "ui_config.json"
 # 全部失败时由系统分配端口，写下来比让调用方猜端口/扫端口可靠（消费方见 hsctl.py）。
 PORT_FILE = ROOT / "log" / "ui_port.txt"
 _SERVER_STARTED_AT = time.time()
+
+# Chromium 和 WebKit 的 HTTP 受限端口。0 仅用于请求系统分配端口。
+# https://github.com/chromium/chromium/blob/main/net/base/port_util.cc
+# https://github.com/WebKit/WebKit/blob/main/Source/WTF/wtf/URL.cpp (portAllowed)
+_BROWSER_BLOCKED_PORTS = frozenset({
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+    87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+    139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+    540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995,
+    1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+    6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+})
+_OS_PORT_ATTEMPTS = 10
+
 # 站点/端口/日志缓冲来自 config.py（可通过环境变量覆盖，见 HS_HOST/HS_PORT/HS_LOG_BUFFER_SIZE）。
 from config import (
     DEFAULT_AUTO_CONCEDE,
@@ -7979,15 +7993,21 @@ def main():
         update_check.start_periodic(on_update=_on_update_available)
 
     server = None
-    port = None
-    for port in (*range(BASE_PORT, BASE_PORT + 20), 0):
+    fixed_ports = range(BASE_PORT, min(BASE_PORT + 20, 65536)) if BASE_PORT else ()
+    for port in (*fixed_ports,) + (0,) * _OS_PORT_ATTEMPTS:
+        if port in _BROWSER_BLOCKED_PORTS:
+            continue
         try:
             server = _ControlServer((HOST, port), Handler)
-            break
         except OSError:
             continue
+        if server.server_port in _BROWSER_BLOCKED_PORTS:
+            server.server_close()
+            server = None
+            continue
+        break
     if server is None:
-        print("无法绑定本地端口，系统自动分配端口也失败了。")
+        print("无法绑定可供浏览器访问的本地端口。", file=sys.stderr)
         sys.exit(1)
     os_assigned = port == 0
     port = server.server_port
