@@ -45,11 +45,11 @@ hslegend-onegame = "hslegend.entrypoints.onegame:main"
 package = true
 
 [tool.setuptools]
-package-dir = {"" = "arriver/src"}
+package-dir = {"" = "hslegend-arriver/src"}
 
 [tool.setuptools.packages.find]
-where = ["arriver/src"]
+where = ["hslegend-arriver/src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["arriver", "arriver/src", "scripts"]
+pythonpath = ["hslegend-arriver", "hslegend-arriver/src", "scripts"]

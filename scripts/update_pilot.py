@@ -2,7 +2,7 @@
 """Fast upstream model & HearthPilot upgrade tool for hs-mac-pilot.
 
 Because the Operation Layer (`src/hslegend/operation_api.py` + HSLegendArriver)
-is cleanly decoupled from the bundled `./hearthpilot/` vendor tree, you can
+is cleanly decoupled from the bundled `./HearthPilot/` submodule, you can
 upgrade to new upstream checkpoints or new HearthPilot commits without touching
 a single line of Operation Layer code!
 
@@ -31,7 +31,11 @@ from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-ARRIVER_ROOT = REPO_ROOT / "arriver"
+ARRIVER_ROOT = (
+    REPO_ROOT / "hslegend-arriver"
+    if (REPO_ROOT / "hslegend-arriver").is_dir()
+    else REPO_ROOT / "arriver"
+)
 for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -186,7 +190,7 @@ def main() -> int:
     p_status.set_defaults(func=cmd_status)
 
     p_use = sub.add_parser("use", help="切换或导入新的上游 .pt 权重文件")
-    p_use.add_argument("checkpoint", help="新的 .pt 权重路径（或 hearthpilot/checkpoints 下文件名）")
+    p_use.add_argument("checkpoint", help="新的 .pt 权重路径（或 HearthPilot/checkpoints 下文件名）")
     p_use.add_argument("--skip-verify", action="store_true", help="跳过离线回放验证")
     p_use.set_defaults(func=cmd_use)
 

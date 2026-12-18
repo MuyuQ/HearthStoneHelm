@@ -1,0 +1,3 @@
+[submodule "HearthPilot"]
+	path = HearthPilot
+	url = https://github.com/AmazingAmbudance/HearthPilot.git

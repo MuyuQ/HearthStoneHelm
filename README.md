@@ -95,10 +95,10 @@ HearthPilot 模式依赖 **操作层 Python 环境** 与 **HearthPilot 策略推
 | 自动检测与安装组件 | 所属层级 | 自动完成内容 |
 | :--- | :--- | :--- |
 | **`uv` + 操作层 Python `3.12` 环境** | 操作层 (`pyproject.toml`) | 自动安装 `uv`、创建 `.venv` 并同步 `OpenCV`、`Pillow`、`PyObjC / Quartz`（macOS 原生窗口与输入依赖）等运行库 |
-| **`HearthPilot` Python 推理依赖** | 推理层 (`hearthpilot/requirements.txt`) | 自动安装并校验 `PyTorch >= 2.3`（Apple Silicon 自动启用 `MPS` 加速）与 `NumPy` |
-| **`.NET 10 SDK (>= 10.0.402)`** | 推理层 (`hearthpilot/fasterstone/global.json`) | 自动检测 `.NET 10.0.402+` SDK（`arm64`），未安装或版本过低时自动下载安装至 `~/.dotnet` |
-| **`FasterStone` C# 模拟引擎** | 推理层 (`hearthpilot/exp/Experiment.csproj`) | 自动还原 NuGet 依赖、Release 编译 `Experiment.dll` 并执行 `advisor-live-smoke` 离线冒烟自检 |
-| **策略估值网络权重 (`.pt`)** | 推理层 (`hearthpilot/checkpoints/`) | 若本地缺少权重，自动下载 `hearthpilot-r12a-eotv3-mild-18k.pt`（约 52 MB）并严格校验官方 `SHA-256` |
+| **`HearthPilot` Python 推理依赖** | 推理层 (`HearthPilot/requirements.txt`) | 自动安装并校验 `PyTorch >= 2.3`（Apple Silicon 自动启用 `MPS` 加速）与 `NumPy` |
+| **`.NET 10 SDK (>= 10.0.402)`** | 推理层 (`HearthPilot/fasterstone/global.json`) | 自动检测 `.NET 10.0.402+` SDK（`arm64`），未安装或版本过低时自动下载安装至 `~/.dotnet` |
+| **`FasterStone` C# 模拟引擎** | 推理层 (`HearthPilot/exp/Experiment.csproj`) | 自动还原 NuGet 依赖、Release 编译 `Experiment.dll` 并执行 `advisor-live-smoke` 离线冒烟自检 |
+| **策略估值网络权重 (`.pt`)** | 推理层 (`HearthPilot/checkpoints/`) | 若本地缺少权重，自动下载 `hearthpilot-r12a-eotv3-mild-18k.pt`（约 52 MB）并严格校验官方 `SHA-256` |
 | **炉石客户端日志配置** | 游戏日志 (`log.config` / `client.config`) | 自动开启 `[Power]`、`[Decks]`、`[LoadingScreen]` 日志输出并解除 `10MB` 截断上限 |
 
 #### 内置三大依赖下载镜像源（界面下拉即切）
@@ -131,8 +131,10 @@ python3 scripts/env_bootstrap.py --mirror official
 - **前往 [GitHub Latest Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest) 下载最新版安装包**：
   - **macOS Apple Silicon**：下载 `HearthStoneHelm-*-arm64.dmg`（或 `*-arm64-mac.zip`），打开后将 **炉石星舵（`HearthStoneHelm.app`）** 拖入 `/Applications` 双击运行即可；
   - **Windows 10 / 11（x64）**：下载 `HearthStoneHelm-Setup-*-win-x64.exe`（安装版）或 `HearthStoneHelm-Portable-*-win-x64.exe`（便携版），双击并在 UAC 弹窗点击「是」以管理员身份启动。
-- **源码直接启动客户端**：
+- **源码直接启动客户端**（克隆仓库时请携带 `--recursive` 以拉取 `HearthPilot` 子模块）：
   ```bash
+  git clone --recursive https://github.com/xingbofeng/HearthStoneHelm.git
+  # 若已普通 clone，可执行 `make submodule-init` 初始化子模块并应用补丁
   pnpm --dir desktop start
   ```
 
@@ -145,7 +147,7 @@ python3 scripts/env_bootstrap.py --mirror official
 
 ```bash
 # 运行环境与系统权限一键自检
-uv run python arriver/selfcheck.py
+uv run python hslegend-arriver/selfcheck.py
 
 # 离线 Power.log 真实推理回放验证
 uv run python scripts/replay_pilot.py
@@ -180,7 +182,7 @@ pnpm --dir desktop run dist:mac
 
 **HearthStoneHelm** 客户端对本地 `:8765` Python 服务及 `.NET 10` / `PyTorch` 推理子进程树提供完整闭环托管：
 
-1. **启动自动拉起与孤儿接管**：打开客户端自动探测 `arriver/log/ui_port.txt` 与 `127.0.0.1:8765..8768`（内置本地回环代理绕过规则，开启系统全局代理亦不白屏）；若后台未运行，自动静默拉起 `arriver/web_ui.py --no-browser`；若存在上次遗留实例则凭 `token` 自动接管。
+1. **启动自动拉起与孤儿接管**：打开客户端自动探测 `hslegend-arriver/log/ui_port.txt` 与 `127.0.0.1:8765..8768`（内置本地回环代理绕过规则，开启系统全局代理亦不白屏）；若后台未运行，自动静默拉起 `hslegend-arriver/web_ui.py --no-browser`；若存在上次遗留实例则凭 `token` 自动接管。
 2. **智能关窗防误触**：**挂机运行中**点击左上角红叉 `✕` 仅将窗口隐藏至 Dock 后台驻留，防止误杀正在进行的排位对局；**待机空闲时**点击红叉 `✕` 或按 **`Cmd + Q`** 即完整停机退出。
 3. **三级退出零残留清理**：
    - **一级优雅停机**：依次调用 `POST /api/cancel` 与 `POST /api/serve/stop`，停止状态机线程并递归回收 `autostone_advisor_bridge.py` 与 `dotnet Experiment.dll` 推理子进程树（显式跳过炉石与战网客户端），清理 `log/ui_port.txt` 后自退；
@@ -189,19 +191,91 @@ pnpm --dir desktop run dist:mac
 
 ---
 
-### 5. 上游策略模型与引擎热升级
+### 5. 双上游仓库更新与补丁维护指南
 
-`./hearthpilot/` 保持纯净上游目录结构，推理层与操作层完全解耦，升级模型无需重新打包客户端：
+本项目通过根目录 [`UPSTREAM.json`](UPSTREAM.json) 精确锚定两大上游仓库的当前基线，针对不同更新需求提供标准化的一键更新流程：
+
+- **`HearthPilot/`**（[`AmazingAmbudance/HearthPilot`](https://github.com/AmazingAmbudance/HearthPilot)）：采用 **Git Submodule + 编号补丁队列（[`patches/HearthPilot/`](patches/HearthPilot/README.md)）** 管理，保持子模块纯净零侵入。
+- **`hslegend-arriver/`**（[`donaldyip/hslegend-arriver`](https://gitee.com/donaldyip/hslegend-arriver)）：保留在主仓库内（保持 1:1 原始相对路径），采用 **基线锁 + `git merge-file` 三方合并** 同步，既避免 GitHub Actions 拉取 Gitee 子模块的网络抖动，也方便直接提 PR 与审查差异。
+
+#### （1）先检查双上游是否有新提交
 
 ```bash
-# 查看当前加载的模型检查点、推理设备（MPS/CPU）与 .NET Worker 状态
+make upstream-check
+# 等价于：python3 scripts/sync_upstream.py check
+```
+
+命令会分别对比 GitHub `HearthPilot` 与 Gitee `hslegend-arriver` 的远程 `main` 最新提交，并自动列出：
+- 落后提交数（`commits_behind`）与最新 commit 列表；
+- 哪些文件可直接无冲突快进（`files_fast_forward`）、哪些需要三方合并（`files_three_way_merge`）、哪些属于已配置忽略的上游独有文件（`files_ignored`）。
+
+#### （2）仅更新 `HearthPilot` 神经网络权重（`.pt`，无需重编代码）
+
+```bash
+# 查看当前加载的模型权重、推理设备（MPS / CUDA / CPU）与 .NET Worker 状态
 uv run python scripts/update_pilot.py status
 
-# 一键切换并热验证新的上游 .pt 权重文件
+# 导入、切换并自动跑离线 Power.log 回放验证新权重
 uv run python scripts/update_pilot.py use /path/to/new-checkpoint.pt
+```
 
-# 同步上游 HearthPilot 最新源码并自动重编译 .NET 10 Experiment.dll
-uv run python scripts/update_pilot.py sync-upstream https://github.com/AmazingAmbudance/HearthPilot.git
+#### （3）更新 `HearthPilot` 上游源码（Submodule + 补丁重放 + 重编模拟器）
+
+```bash
+# 1. 拉取 HearthPilot 最新提交，自动幂等重放 patches/HearthPilot/*.patch，
+#    更新 UPSTREAM.json 中的 commit，并在本机有 .NET 10 SDK 时自动重编 Experiment.dll
+make sync-pilot
+# 如需同步到指定 tag 或 commit：
+# python3 scripts/sync_upstream.py sync-pilot --target <tag-or-sha>
+
+# 2. 运行全量回归测试（含离线 Power.log 实机推理回放）
+make test
+
+# 3. 确认无误后提交新的 submodule 指针与 UPSTREAM.json
+git add HearthPilot UPSTREAM.json
+git commit -m "chore(upstream): sync HearthPilot to <short-sha>"
+```
+
+> **如何给 `HearthPilot` 打本地临时补丁（推荐优先在 `hslegend-arriver/src/hslegend/adapters/hearthpilot/` 外挂解决，确需修改上游源码时再打补丁）**：
+> 1. 直接在 `HearthPilot/` 中修改并自测；
+> 2. 运行 `make export-pilot-patch NAME=fix-xxx` 自动导出 `patches/HearthPilot/0001-fix-xxx.patch`；
+> 3. 运行 `python3 scripts/apply_patches.py reset && make apply-patches` 验证补丁可幂等重放（`reset` 仅还原已跟踪代码，不会删除 `checkpoints/*.pt` 与编译产物）；
+> 4. 提交 `patches/HearthPilot/0001-fix-xxx.patch` 即可，CI 与其他开发者执行 `make submodule-init` / `make apply-patches` 时会自动应用。
+
+#### （4）同步 Gitee `donaldyip/hslegend-arriver` 上游更新（三方合并）
+
+```bash
+# 1. 预演合并计划（只读不改写任何文件，提前看清快进与三方合并清单）
+make sync-arriver-dry
+
+# 2. 执行三方合并（自动跳过 UPSTREAM.json 中 ignore_paths 指定的 overlay_qt.py / web/ / tests/ / *.bat 等）
+make sync-arriver
+# 如需只同步到某个指定版本或提交：
+# python3 scripts/sync_upstream.py sync-arriver --target <tag-or-sha>
+
+# 3. 检查合并结果：
+#    - 若无冲突：脚本会自动把 UPSTREAM.json 中 hslegend-arriver.commit 推进到新版本；
+#    - 若有冲突：命令会打印冲突文件路径并在文件内写入标准 <<<<<<< / ======= / >>>>>>> 冲突标记，
+#      手工解决冲突后，将 UPSTREAM.json 里的 hslegend-arriver.commit 更新为目标提交即可。
+
+# 4. 跑完测试与本地构建验证后提交
+make test
+git add hslegend-arriver UPSTREAM.json
+git commit -m "chore(upstream): sync hslegend-arriver to <tag-or-sha>"
+```
+
+如需随时审计 `hslegend-arriver/` 相对当前上游基线的全部本地改动与新增文件，可运行：
+
+```bash
+make arriver-diff
+```
+
+#### （5）协作者拉取本仓库最新代码后的同步步骤
+
+```bash
+git pull
+make submodule-init   # 初始化/同步 HearthPilot submodule 并幂等应用 patches/HearthPilot/*.patch
+uv sync --frozen --group pilot
 ```
 
 ---
@@ -213,23 +287,26 @@ uv run python scripts/update_pilot.py sync-upstream https://github.com/AmazingAm
 系统自上而下分为职责严格隔离的四层：
 
 1. **桌面交互壳层（`desktop/` + `frontend/`）**：Electron 宿主与 React + Ant Design 5 双主题控制台，负责套牌选择与卡组码一键复制、实时决策链可视化、参数配置、多镜像源一键环境引导以及 `:8765` 后台进程树启停托管。
-2. **策略推理层（`hearthpilot/` + `HearthPilotPlanner`）**：增量解析 `Power.log` 与 `Decks.log`，通过 `.NET 10 FasterStone` 离线模拟器枚举合法动作并执行 Gumbel / Beam EV 搜索，结合 `PyTorch` 策略估值网络输出最优动作序列、留牌方案、回溯时间线胜率评估与实时胜率。
+2. **策略推理层（`HearthPilot/` + `HearthPilotPlanner`）**：增量解析 `Power.log` 与 `Decks.log`，通过 `.NET 10 FasterStone` 离线模拟器枚举合法动作并执行 Gumbel / Beam EV 搜索，结合 `PyTorch` 策略估值网络输出最优动作序列、留牌方案、回溯时间线胜率评估与实时胜率。
 3. **解耦接口契约与状态机操作层（`DecisionEnginePort` → `OperationLayer` / `FSM_action`）**：仅通过纯数据契约 `ProposedAction` / `SlotRef` 衔接推理层与操作层；操作层不耦合任何 PyTorch 或 .NET 代码，专注对局状态机流转、日志后置校验、特殊卡牌机制热修、真人化轨迹与常驻看门狗。
-4. **跨平台系统适配层（`arriver/src/hslegend/adapters/platform/`）**：当前完整实现 Apple Silicon macOS 原生驱动（Quartz `CGWindowList`、`CGEvent` 原生拖拽、`16:9` 居中窗口映射、`mss` Retina 抓图、Apple `Vision.framework` 视觉识别、战网自动重连与热更重启），Windows 使用 Win32 窗口和输入驱动。
+4. **跨平台系统适配层（`hslegend-arriver/src/hslegend/adapters/platform/`）**：当前完整实现 Apple Silicon macOS 原生驱动（Quartz `CGWindowList`、`CGEvent` 原生拖拽、`16:9` 居中窗口映射、`mss` Retina 抓图、Apple `Vision.framework` 视觉识别、战网自动重连与热更重启），Windows 使用 Win32 窗口和输入驱动。
 
 ---
 
 ## 目录结构与上游对齐说明
 
-为确保后续能以最小冲突成本快速跟进 **HearthPilot**（推理层）与 **HSLegendArriver**（操作层）两大上游项目的迭代，仓库根目录保持零散落 `.py` 脚本，将两个上游仓库分别按 `1:1` 原始相对路径收敛在独立顶层目录中，并将自研跨平台适配与解耦桥接层严格隔离在 `adapters/` 插件包内：
+为确保后续能以最小冲突成本快速跟进 **HearthPilot**（推理层）与 **hslegend-arriver**（操作层）两大上游项目的迭代，两个上游目录名与官方仓库名保持完全一致（含大小写：`HearthPilot/` 与 `hslegend-arriver/`），并通过根目录 [`UPSTREAM.json`](UPSTREAM.json) 锁定精确基线提交：
 
 ```text
 HearthStoneHelm/
 ├── README.md / README_EN.md       # 中英文双语项目文档
-├── Makefile                       # 本地 macOS（固定签名）/ 远端 CI 发布 / Windows 统一构建与测试入口
+├── UPSTREAM.json                  # 双上游仓库精确基线提交锁与忽略路径配置
+├── .gitmodules                    # HearthPilot Git Submodule 声明
+├── Makefile                       # 本地 macOS（固定签名）/ 远端 CI 发布 / Windows / 上游同步统一入口
 ├── LICENSE                        # AGPL-3.0 开源协议
 ├── pyproject.toml / uv.lock       # 统一 Python 3.12 包与依赖清单
 ├── assets/                        # 品牌图标与中英文亮色系统架构图
+├── patches/HearthPilot/           # ★ [补丁队列] 针对 HearthPilot submodule 的有序 *.patch（当前为空，零侵入）
 │
 ├── desktop/                       # ★ [自研 · 桌面宿主层] Electron 客户端壳（支持 Apple Silicon macOS 与 Windows 打包）
 │   ├── main.cjs / preload.cjs     #   :8765 进程树自动拉起、三级零残留退出清理、主题持久化与全局菜单
@@ -238,22 +315,24 @@ HearthStoneHelm/
 │   └── web-dist/ & splash.html    #   内嵌 React + Ant Design 5 渲染包（首次启动缺权限或依赖直接进入 3 步新手引导）
 │
 ├── frontend/                      # ★ [自研 · 前端界面层] React 18 + TypeScript + Ant Design 5
-│   └── src/components/            #   亮/暗双主题作战中枢（操作/只读双模式）、对局浮窗、3 步新手引导、风控/真人化/定时面板
+│   └── src/components/            #   亮/暗双主题作战中枢、模型训练中心、对局浮窗、3 步新手引导、风控/真人化/定时面板
 │
-├── scripts/                       # ★ [自研 · 环境与模型运维脚本]
+├── scripts/                       # ★ [自研 · 环境、上游同步与补丁脚本]
 │   ├── env_bootstrap.py           #   操作层 + HearthPilot 六阶段一键下载配置器（清华 / 中科大 / 官方源）
-│   ├── update_pilot.py            #   上游 HearthPilot 模型权重热切换与源码同步编译脚本
+│   ├── apply_patches.py           #   HearthPilot submodule 幂等补丁应用 / 导出 / 还原工具
+│   ├── sync_upstream.py           #   HearthPilot + Gitee hslegend-arriver 上游检查、三方合并与差异对比工具
+│   ├── update_pilot.py            #   上游 HearthPilot 模型权重热切换与状态探测脚本
 │   └── replay_pilot.py            #   离线 Power.log -> HearthPilot -> 操作层端到端回放验证工具
 │
-├── hearthpilot/                   # ◆ [上游仓库 1:1 对齐 · 纯净零修改] AmazingAmbudance/HearthPilot
+├── HearthPilot/                   # ◆ [Git Submodule · 100% 纯净上游] AmazingAmbudance/HearthPilot
 │   ├── client/                    #   [上游] Power.log / Decks.log 增量状态解析器与炉石日志配置器
-│   ├── exp/                       #   [上游] AutoStoneNet PyTorch 策略估值推理桥与 52 套标准卡组库
+│   ├── exp/                       #   [上游] AutoStoneNet PyTorch 策略估值推理桥、训练脚本与 52 套标准卡组库
 │   ├── fasterstone/               #   [上游] .NET 10 高速离线炉石规则模拟与搜索引擎 (SabberStoneCore + HsSim)
-│   ├── checkpoints/               #   [上游权重] 神经网络模型检查点 (.pt) 与 SHA256SUMS.txt
+│   ├── checkpoints/               #   [本地权重 · gitignore] 神经网络模型检查点 (.pt) 与 SHA256SUMS.txt
 │   └── requirements.txt           #   [上游] HearthPilot 推理层 Python 依赖清单
 │
-├── arriver/                       # ◆ [上游操作层基座 1:1 映射 + 平台兼容改造] tomoe1-1/HSArriver-Moyu (HSLegendArriver)
-│   ├── FSM_action.py              #   [上游基座 + 平台钩子] 对局有限状态机主循环（保持原始相对路径，便于 git diff 合并上游热修）
+├── hslegend-arriver/              # ◆ [上游操作层 1:1 映射 + 跨平台扩展] donaldyip/hslegend-arriver (Gitee)
+│   ├── FSM_action.py              #   [上游基座 + 平台钩子] 对局有限状态机主循环（保持原始相对路径，支持 3-way merge）
 │   ├── web_ui.py / hsctl.py       #   [上游基座 + 接口扩展] 本地 :8765 HTTP API 服务、常驻看门狗与 CLI 控制端
 │   ├── click.py / manual_controller.py / battle_entry.py / log_op.py / log_state.py ...
 │   ├── calibrate_roi.py / region_overlay.py / screen_regions.py # Windows 盒子区域校验、暗红标题栏检测与 15 项屏幕拖框校准
@@ -264,18 +343,20 @@ HearthStoneHelm/
 │       ├── domain/ & application/ #   [上游基座] 领域动作契约 (ProposedAction) 与日志后置确认流 (RecommendationFlow)
 │       └── adapters/
 │           ├── legacy/ & arriving/#   [上游基座] 古神 / 拼装 / 发现 / 回溯 / 地标等实战动作映射与热修
-│           ├── hearthpilot/       #   ★ [自研 · 策略解耦桥接层] HearthPilotPlanner（实现 DecisionEnginePort 接口契约）
+│           ├── hearthpilot/       #   ★ [自研 · 策略与训练桥接层] HearthPilotPlanner、模型训练/配对评测编排器
 │           └── platform/          #   ★ [自研 · 系统适配层] Apple Silicon macOS 原生驱动（Quartz / 16:9 映射 / Vision OCR / 战网自愈）与 Windows Win32 适配
 │
 └── tests/                         # ★ [自研 · 白盒回归测试层]
     ├── fixtures/                  #   真实标准天梯 Power.log 对局回放夹具
     ├── test_macos_port_and_pilot.py # macOS 坐标映射、特殊机制（古神/拼装/发现/回溯）协议与推理回放全套单测
+    ├── test_training_center.py    #   本地模型训练、配对评测、显存回收、断点恢复与模型管理单测
+    ├── test_upstream_tooling.py   #   submodule 补丁队列与 Gitee 上游三方合并工具单测
     └── test_windows_modes.py      #   Windows 三模式切换、盒子拉起/重启、面板检测与掉线守护回归单测
 ```
 
-> **上游同步指南**：
-> - **升级推理层（`HearthPilot`）**：`hearthpilot/` 未掺入任何操作层代码，可直接执行 `uv run python scripts/update_pilot.py sync-upstream` 或替换 `hearthpilot/checkpoints/*.pt`。
-> - **合并操作层热修（`HSArriver-Moyu / HSLegendArriver`）**：`arriver/` 内部目录层级与上游 [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) 根目录完全一致，可直接通过 `git diff --no-index <上游目录> ./arriver` 对比并拣选上游卡牌机制补丁，不会影响 `arriver/src/hslegend/adapters/hearthpilot/` 与 `platform/` 兼容层。
+> **上游同步与打补丁指南**：
+> - **升级推理层（`HearthPilot`）**：`HearthPilot/` 作为官方 Git Submodule 保持零侵入；运行 `make sync-pilot` 即可自动拉取最新上游、重放 `patches/HearthPilot/*.patch` 并重新编译 `Experiment.dll`。若未来需要给 `HearthPilot` 打本地补丁，直接修改后运行 `make export-pilot-patch NAME=描述` 导出即可。
+> - **合并操作层上游更新（`donaldyip/hslegend-arriver`）**：运行 `make upstream-check` 检查 Gitee 新提交，`make sync-arriver-dry` 预览合并计划，`make sync-arriver` 基于 `UPSTREAM.json` 锁定的精确基线自动执行 `git merge-file` 三方合并（自动跳过上游独有的 `overlay_qt.py` / `web/` / `tests/` / `*.bat`，不会影响 `hslegend-arriver/src/hslegend/adapters/hearthpilot/` 与 `platform/` 扩展层）。
 
 ---
 
@@ -308,6 +389,9 @@ HearthStoneHelm/
 | **本地 Windows** | `make run-win` | 执行 `pack-win-local` 并通过 Explorer 触发 UAC 以管理员身份启动 `HearthStoneHelm.exe` |
 | **本地 Windows** | `make verify-win-manifest` | 校验已构建的 Windows EXE 是否内嵌 `requireAdministrator` 提权清单 |
 | **远端 CI Windows** | `make release-win` / `make ci-win` | 跑全套单测、打包 Windows Setup/Portable `.exe`、校验 UAC 清单并生成 `dist/win/SHA256SUMS.txt` |
+| **上游与补丁** | `make upstream-check` | 检查 `HearthPilot`（GitHub）与 `hslegend-arriver`（Gitee）上游新提交 |
+| **上游与补丁** | `make sync-pilot` / `make apply-patches` | 更新 `HearthPilot` submodule 并幂等重放 `patches/HearthPilot/*.patch` |
+| **上游与补丁** | `make sync-arriver-dry` / `make sync-arriver` | 预演或执行 Gitee `hslegend-arriver` 三方合并并更新 `UPSTREAM.json` |
 | **清理** | `make clean` | 清理 `frontend/dist`、`desktop/web-dist`、`desktop/release` 与 `dist/` |
 
 ### 3. macOS 固定签名与权限持久化机制
@@ -334,7 +418,7 @@ ALLOW_ADHOC_RELEASE=1 make ci-mac
 
 ```bash
 # 终端 1：启动本地 :8765 后端服务
-uv run python arriver/web_ui.py --no-browser
+uv run python hslegend-arriver/web_ui.py --no-browser
 
 # 终端 2：启动 Vite 前端热更新（或直接 pnpm --dir desktop start 联调 Electron）
 pnpm --dir frontend run dev
@@ -347,7 +431,7 @@ pnpm --dir frontend run dev
 | 参考项目 | 仓库链接 | 参考版本 / Tag / Commit ID | 在本项目中的角色与参考内容 |
 | :--- | :--- | :--- | :--- |
 | **HearthPilot** | [AmazingAmbudance/HearthPilot](https://github.com/AmazingAmbudance/HearthPilot) | Commit `f417243` · Release `V6` · Patch `37.2.2` Build `260747`<br/>权重 `hearthpilot-r12a-eotv3-mild-18k.pt` | 核心策略与神经搜索推理层（`.NET 10` 搜索服务、`AutoStoneNet` 策略估值网络、52 套标准牌组及 `Power.log` 状态追踪器） |
-| **HSLegendArriver（Arriver 原版）** | [donaldyip/hslegend-arriver（Gitee）](https://gitee.com/donaldyip/hslegend-arriver) | 上游基线 `v2026.10.24` · Commit `53919aa` | Arriver 操作层的原始上游，提供对局状态机与盒子推荐驱动的操作流程 |
+| **HSLegendArriver（Arriver 原版）** | [donaldyip/hslegend-arriver（Gitee）](https://gitee.com/donaldyip/hslegend-arriver) | Tag `v2026.12.14` · `main` Commit `f55b499`（`develop` `4d73db4`） | 本项目 `hslegend-arriver/` 操作层直接上游基线，提供对局状态机、盒子 DOM/OCR 驱动、日志后置校验与常驻守护流程 |
 | **HSArriver-Moyu** | [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) | Tag `v2026.11.10` · Commit `4a8ced1` | 基于 HSLegendArriver 的衍生项目，提供日志后置条件确认、古神/拼装/发现/回溯修复、鼠标轨迹、认输规则与常驻守护等参考 |
 | **AutoHS** | [learnerLj/AutoHS](https://github.com/learnerLj/AutoHS)<br/>[Yiyuan-Dong/AutoHS](https://github.com/Yiyuan-Dong/AutoHS) | Commit `3becbf3` (`learnerLj/AutoHS`) | 早期状态机脉络与 macOS 平台底层适配参考（Quartz 窗口探测、`16:9` 居中坐标映射、Unity `LeftMouseDragged` 拖拽兼容与 Apple Vision OCR 方案） |
 | **FasterStone / SoloStone** | [KeyStarr/SoloStone](https://github.com/KeyStarr/SoloStone) | Commit `8f58654`（Patch `37.0.0`） | 高速写时复制（CoW）离线《炉石传说》规则仿真引擎基线 |

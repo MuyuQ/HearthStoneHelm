@@ -35,6 +35,8 @@ include $(LOCAL_ENV_FILE)
 endif
 
 .PHONY: help test test-py test-fe web signing-info \
+	submodule-init apply-patches apply-patches-status export-pilot-patch \
+	upstream-check sync-pilot sync-arriver-dry sync-arriver arriver-diff \
 	build-mac-local install-mac run-mac dmg-mac-local reset-mac-tcc \
 	require-release-signing-identity release-mac ci-mac \
 	pack-win-local build-win-local run-win verify-win-manifest release-win ci-win \
@@ -70,6 +72,16 @@ help:
 	@echo "    make verify-win-manifest 校验 Windows EXE 是否已内嵌 requireAdministrator 提权清单"
 	@echo "    make release-win        打包 Windows 发布产物并汇总到 dist/win/（含 SHA256SUMS.txt）"
 	@echo "    make ci-win             CI 流水线入口：跑全部单测并打包 Windows 发布产物"
+	@echo ""
+	@echo "  上游仓库追踪与补丁管理 (HearthPilot submodule + hslegend-arriver 三方合并):"
+	@echo "    make submodule-init     初始化 HearthPilot submodule 并自动应用本地补丁"
+	@echo "    make apply-patches      幂等应用 patches/HearthPilot/*.patch"
+	@echo "    make export-pilot-patch NAME=xxx  导出 HearthPilot 当前改动为新补丁"
+	@echo "    make upstream-check     检查 HearthPilot 与 Gitee hslegend-arriver 上游更新"
+	@echo "    make sync-pilot         更新 HearthPilot submodule 至最新并自动重放补丁"
+	@echo "    make sync-arriver-dry   预演 Gitee hslegend-arriver 三方合并（不改动文件）"
+	@echo "    make sync-arriver       执行 Gitee hslegend-arriver 三方合并并更新 UPSTREAM.json"
+	@echo "    make arriver-diff       查看当前 hslegend-arriver 相对上游基线的全部本地改动"
 	@echo ""
 	@echo "  清理:"
 	@echo "    make clean              清理 frontend/dist、desktop/web-dist、desktop/release、dist"
@@ -219,6 +231,39 @@ release-win:
 
 ci-win: test-py test-fe release-win
 	@echo "✅ CI Windows pipeline complete."
+
+# ----------------------------------------------------------------------
+# Upstream Submodule & 3-Way Merge Sync
+# ----------------------------------------------------------------------
+submodule-init:
+	@echo "📦 Initializing HearthPilot submodule & applying local patches..."
+	git submodule update --init --recursive
+	python3 scripts/apply_patches.py apply
+
+apply-patches:
+	python3 scripts/apply_patches.py apply
+
+apply-patches-status:
+	python3 scripts/apply_patches.py status
+
+export-pilot-patch:
+	@test -n "$(NAME)" || (echo "❌ Usage: make export-pilot-patch NAME=fix-description" && exit 2)
+	python3 scripts/apply_patches.py export --name "$(NAME)"
+
+upstream-check:
+	python3 scripts/sync_upstream.py check
+
+sync-pilot:
+	python3 scripts/sync_upstream.py sync-pilot
+
+sync-arriver-dry:
+	python3 scripts/sync_upstream.py sync-arriver --dry-run
+
+sync-arriver:
+	python3 scripts/sync_upstream.py sync-arriver
+
+arriver-diff:
+	python3 scripts/sync_upstream.py arriver-diff
 
 # ----------------------------------------------------------------------
 # Cleanup

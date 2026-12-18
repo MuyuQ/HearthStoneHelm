@@ -19,6 +19,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply upstream patches (if any)
+        run: python3 scripts/apply_patches.py apply
 
       - name: Set up uv & Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -57,17 +62,20 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
           python-version: "3.12"
       - run: uv sync --frozen --group pilot
+      - run: uv run --no-sync python scripts/apply_patches.py apply
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python scripts/env_bootstrap.py --probe-json
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
-      - run: dotnet build hearthpilot/exp/Experiment.csproj -c Release
+      - run: dotnet build HearthPilot/exp/Experiment.csproj -c Release
       - uses: pnpm/action-setup@v4
         with:
           version: 8

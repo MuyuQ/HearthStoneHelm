@@ -107,10 +107,25 @@ function isPidAlive(pid) {
   }
 }
 
+function resolveArriverDirName(dir) {
+  if (fs.existsSync(path.join(dir, 'hslegend-arriver', 'web_ui.py'))) return 'hslegend-arriver';
+  if (fs.existsSync(path.join(dir, 'arriver', 'web_ui.py'))) return 'arriver';
+  if (fs.existsSync(path.join(dir, 'hslegend-arriver'))) return 'hslegend-arriver';
+  if (fs.existsSync(path.join(dir, 'arriver'))) return 'arriver';
+  return '';
+}
+
+function resolvePilotDirName(dir) {
+  if (fs.existsSync(path.join(dir, 'HearthPilot'))) return 'HearthPilot';
+  if (fs.existsSync(path.join(dir, 'hearthpilot'))) return 'hearthpilot';
+  return 'HearthPilot';
+}
+
 function isValidProjectRoot(dir) {
   if (!dir || typeof dir !== 'string') return false;
   try {
     return (
+      fs.existsSync(path.join(dir, 'hslegend-arriver', 'web_ui.py')) ||
       fs.existsSync(path.join(dir, 'arriver', 'web_ui.py')) ||
       fs.existsSync(path.join(dir, 'web_ui.py'))
     );
@@ -120,9 +135,11 @@ function isValidProjectRoot(dir) {
 }
 
 function resolveWebUiScriptRel(projectRoot) {
-  return fs.existsSync(path.join(projectRoot, 'arriver', 'web_ui.py'))
-    ? path.join('arriver', 'web_ui.py')
-    : 'web_ui.py';
+  const arrDir = resolveArriverDirName(projectRoot);
+  if (arrDir && fs.existsSync(path.join(projectRoot, arrDir, 'web_ui.py'))) {
+    return path.join(arrDir, 'web_ui.py');
+  }
+  return 'web_ui.py';
 }
 
 function resolveBootstrapScriptRel(projectRoot) {
@@ -132,11 +149,15 @@ function resolveBootstrapScriptRel(projectRoot) {
 }
 
 function resolvePortFilePath(projectRoot) {
-  const arriverPort = path.join(projectRoot, 'arriver', 'log', 'ui_port.txt');
-  if (fs.existsSync(arriverPort)) return arriverPort;
-  const rootPort = path.join(projectRoot, 'log', 'ui_port.txt');
-  if (fs.existsSync(rootPort)) return rootPort;
-  return fs.existsSync(path.join(projectRoot, 'arriver')) ? arriverPort : rootPort;
+  const arrDir = resolveArriverDirName(projectRoot);
+  if (arrDir) {
+    const arriverPort = path.join(projectRoot, arrDir, 'log', 'ui_port.txt');
+    if (fs.existsSync(arriverPort)) return arriverPort;
+    const rootPort = path.join(projectRoot, 'log', 'ui_port.txt');
+    if (fs.existsSync(rootPort)) return rootPort;
+    return arriverPort;
+  }
+  return path.join(projectRoot, 'log', 'ui_port.txt');
 }
 
 function getUserLocatorPath() {
@@ -154,6 +175,7 @@ function readSavedThemeMode(projectRoot) {
   }
   if (projectRoot) {
     const uiCfgCandidates = [
+      path.join(projectRoot, 'hslegend-arriver', 'ui_config.json'),
       path.join(projectRoot, 'arriver', 'ui_config.json'),
       path.join(projectRoot, 'ui_config.json'),
     ];
@@ -181,8 +203,9 @@ function persistThemeModeDisk(mode, projectRoot) {
     // ignore
   }
   if (projectRoot) {
-    const uiCfgPath = fs.existsSync(path.join(projectRoot, 'arriver'))
-      ? path.join(projectRoot, 'arriver', 'ui_config.json')
+    const arrDir = resolveArriverDirName(projectRoot);
+    const uiCfgPath = arrDir
+      ? path.join(projectRoot, arrDir, 'ui_config.json')
       : path.join(projectRoot, 'ui_config.json');
     try {
       const existing = readJsonSafe(uiCfgPath) || {};
@@ -240,18 +263,21 @@ function ensureSeededRuntimeWorkspace(seedDir) {
   const targetDir = path.join(app.getPath('userData'), 'runtime-workspace');
   const markerPath = path.join(targetDir, '.seed-meta.json');
   const currentVersion = String(app.getVersion() || '0.0.0');
-  const pilotSrcPath = path.join(seedDir, 'hearthpilot', 'exp', 'AutoStoneAdvisor.cs');
+  const seedArrDir = resolveArriverDirName(seedDir) || 'hslegend-arriver';
+  const seedPilotDir = resolvePilotDirName(seedDir);
+  const pilotSrcPath = path.join(seedDir, seedPilotDir, 'exp', 'AutoStoneAdvisor.cs');
   const pilotStamp = (() => {
     try {
-      const st = fs.statSync(pilotSrcPath);
-      return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+      const crypto = require('crypto');
+      const buf = fs.readFileSync(pilotSrcPath);
+      return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
     } catch {
       return '0';
     }
   })();
   const seedStat = (() => {
     try {
-      const st = fs.statSync(path.join(seedDir, 'arriver', 'web_ui.py'));
+      const st = fs.statSync(path.join(seedDir, seedArrDir, 'web_ui.py'));
       const feIndex = path.join(seedDir, 'frontend', 'dist', 'index.html');
       const feMtime = fs.existsSync(feIndex) ? Math.trunc(fs.statSync(feIndex).mtimeMs) : 0;
       const bootFile = path.join(seedDir, 'scripts', 'env_bootstrap.py');
@@ -259,17 +285,17 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         ? `${fs.statSync(bootFile).size}:${Math.trunc(fs.statSync(bootFile).mtimeMs)}`
         : '0';
       const coreStamp = [
-        'arriver/log_state.py',
-        'arriver/click.py',
-        'arriver/screen_regions.py',
-        'arriver/config.py',
-        'arriver/calibrate_roi.py',
-        'arriver/src/box_api/launcher.py',
-        'arriver/web_runtime/resident.py',
-        'arriver/src/hslegend/adapters/hearthpilot/planner.py',
-        'arriver/src/hslegend/adapters/hearthpilot/deck_utils.py',
-        'arriver/src/hslegend/adapters/hearthpilot/training_worker.py',
-        'arriver/src/hslegend/adapters/hearthpilot/training_service.py',
+        `${seedArrDir}/log_state.py`,
+        `${seedArrDir}/click.py`,
+        `${seedArrDir}/screen_regions.py`,
+        `${seedArrDir}/config.py`,
+        `${seedArrDir}/calibrate_roi.py`,
+        `${seedArrDir}/src/box_api/launcher.py`,
+        `${seedArrDir}/web_runtime/resident.py`,
+        `${seedArrDir}/src/hslegend/adapters/hearthpilot/planner.py`,
+        `${seedArrDir}/src/hslegend/adapters/hearthpilot/deck_utils.py`,
+        `${seedArrDir}/src/hslegend/adapters/hearthpilot/training_worker.py`,
+        `${seedArrDir}/src/hslegend/adapters/hearthpilot/training_service.py`,
       ]
         .map((rel) => {
           const p = path.join(seedDir, rel);
@@ -278,7 +304,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
           return `${s.size}:${Math.trunc(s.mtimeMs)}`;
         })
         .join(',');
-      return `${currentVersion}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}:${bootStamp}:${coreStamp}`;
+      return `${currentVersion}:${seedArrDir}:${seedPilotDir}:${Math.trunc(st.mtimeMs)}:${feMtime}:${pilotStamp}:${bootStamp}:${coreStamp}`;
     } catch {
       return currentVersion;
     }
@@ -298,13 +324,35 @@ function ensureSeededRuntimeWorkspace(seedDir) {
 
   try {
     fs.mkdirSync(targetDir, { recursive: true });
+    // Migrate legacy v1.2.x/v1.3.0 `arriver/` user config & logs into `hslegend-arriver/`
+    const legacyArriverDir = path.join(targetDir, 'arriver');
+    const newArriverDir = path.join(targetDir, 'hslegend-arriver');
+    if (seedArrDir === 'hslegend-arriver' && fs.existsSync(legacyArriverDir)) {
+      fs.mkdirSync(newArriverDir, { recursive: true });
+      for (const userItem of ['ui_config.json', 'cumulative_stats.json', 'ui_log_last.txt', 'logs', 'log']) {
+        const oldPath = path.join(legacyArriverDir, userItem);
+        const newPath = path.join(newArriverDir, userItem);
+        if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
+          try {
+            fs.cpSync(oldPath, newPath, { recursive: true });
+          } catch {
+            // best-effort user data migration
+          }
+        }
+      }
+      try {
+        fs.rmSync(legacyArriverDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure if files are temporarily locked
+      }
+    }
     // Clear stale hashed Vite frontend bundle before copying fresh frontend/dist
     if (seedHasFrontend) {
       fs.rmSync(path.join(targetDir, 'frontend', 'dist'), { recursive: true, force: true });
     }
     // If upstream HearthPilot C# sources changed, invalidate old compiled Experiment.dll so bootstrap rebuilds it
     if (existingMeta && existingMeta.pilotStamp && existingMeta.pilotStamp !== pilotStamp) {
-      fs.rmSync(path.join(targetDir, 'hearthpilot', 'exp', 'bin'), { recursive: true, force: true });
+      fs.rmSync(path.join(targetDir, seedPilotDir, 'exp', 'bin'), { recursive: true, force: true });
     }
     // Copy pristine source files from read-only app bundle into writable userData workspace
     // without clobbering user .venv, checkpoints/*.pt, ui_config.json, logs, or compiled bins.
@@ -427,9 +475,9 @@ async function resolveProjectRoot(forcePrompt = false) {
   }
 
   const res = await dialog.showOpenDialog({
-    title: '定位 HearthStoneHelm 核心引擎目录（包含 arriver 与 hearthpilot）',
+    title: '定位 HearthStoneHelm 核心引擎目录（包含 hslegend-arriver 与 HearthPilot）',
     properties: ['openDirectory'],
-    message: '请选择包含 arriver/ 与 hearthpilot/ 的项目根目录（仅需首次指定一次）',
+    message: '请选择包含 hslegend-arriver/ 与 HearthPilot/ 的项目根目录（仅需首次指定一次）',
   });
 
   if (!res.canceled && res.filePaths && res.filePaths[0]) {
@@ -445,7 +493,7 @@ async function resolveProjectRoot(forcePrompt = false) {
     }
     await dialog.showErrorBox(
       '目录无效',
-      `所选目录中未找到 arriver/web_ui.py：\n${chosen}`
+      `所选目录中未找到 hslegend-arriver/web_ui.py：\n${chosen}`
     );
   }
   return null;
@@ -673,16 +721,17 @@ function fastCheckMissingCoreFiles(projectRoot) {
         path.join(projectRoot, '.venv', 'bin', 'python'),
       ]);
   if (IS_WIN) return !venvPy;
+  const pilotDir = resolvePilotDirName(projectRoot);
   const expDll = path.join(
     projectRoot,
-    'hearthpilot',
+    pilotDir,
     'exp',
     'bin',
     'Release',
     'net10.0',
     'Experiment.dll'
   );
-  const ckptDir = path.join(projectRoot, 'hearthpilot', 'checkpoints');
+  const ckptDir = path.join(projectRoot, pilotDir, 'checkpoints');
   let hasCkpt = false;
   try {
     if (fs.existsSync(ckptDir)) {

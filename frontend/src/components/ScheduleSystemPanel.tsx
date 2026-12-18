@@ -410,7 +410,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
               <Row gutter={[12, 12]}>
                 <Col xs={24} sm={11}>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    策略模型权重 (hearthpilot/checkpoints)
+                    策略模型权重 (HearthPilot/checkpoints)
                   </Text>
                   <Select
                     style={{ width: '100%', marginTop: 4 }}

@@ -1,9 +1,9 @@
 """Cross-platform first-run runtime bootstrapper & mirror-aware dependency installer.
 
-Covers BOTH the Operation Layer AND the full `hearthpilot/` Strategy/Simulation Layer:
+Covers BOTH the Operation Layer AND the full `HearthPilot/` Strategy/Simulation Layer:
 1. `uv` package manager
-2. Operation Layer (`pyproject.toml`) + HearthPilot Python dependencies (`hearthpilot/requirements.txt`: PyTorch, NumPy, etc.)
-3. HearthPilot `.NET 10 SDK >= 10.0.402` (required by `hearthpilot/fasterstone/global.json`)
+2. Operation Layer (`pyproject.toml`) + HearthPilot Python dependencies (`HearthPilot/requirements.txt`: PyTorch, NumPy, etc.)
+3. HearthPilot `.NET 10 SDK >= 10.0.402` (required by `HearthPilot/fasterstone/global.json`)
 4. HearthPilot `FasterStone` C# simulator NuGet restore + `Experiment.dll` Release build + `advisor-live-smoke` verification
 5. HearthPilot neural checkpoint (`hearthpilot-r12a-eotv3-mild-18k.pt`) auto-download + strict SHA-256 verification
 6. Hearthstone `log.config` & `client.config` (`FileSizeLimit.Int=-1`) auto-provisioning
@@ -267,8 +267,19 @@ def _parse_semver_tuple(ver_text: str) -> tuple[int, int, int]:
     return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
 
 
+def _pilot_root(project_root: Path) -> Path:
+    """Return the HearthPilot directory, preferring official case `HearthPilot`."""
+    upper = project_root / "HearthPilot"
+    if upper.is_dir():
+        return upper
+    legacy = project_root / "hearthpilot"
+    if legacy.is_dir():
+        return legacy
+    return upper
+
+
 def _read_required_dotnet_sdk(project_root: Path) -> tuple[int, int, int]:
-    global_json = project_root / "hearthpilot" / "fasterstone" / "global.json"
+    global_json = _pilot_root(project_root) / "fasterstone" / "global.json"
     if global_json.is_file():
         try:
             data = json.loads(global_json.read_text(encoding="utf-8"))
@@ -347,8 +358,8 @@ def _check_dotnet10(
 
 
 def _parse_pilot_required_imports(project_root: Path) -> list[str]:
-    """Map package names in `hearthpilot/requirements.txt` to import module names."""
-    req_file = project_root / "hearthpilot" / "requirements.txt"
+    """Map package names in `HearthPilot/requirements.txt` to import module names."""
+    req_file = _pilot_root(project_root) / "requirements.txt"
     modules = ["torch", "numpy"]
     if not req_file.is_file():
         return modules
@@ -439,7 +450,7 @@ def _check_venv_packages(
                 else f"操作层缺少依赖：{', '.join(op_missing)}"
             )
             pilot_detail = (
-                f"{info['torch_info']} (已同步 hearthpilot/requirements.txt)"
+                f"{info['torch_info']} (已同步 HearthPilot/requirements.txt)"
                 if pilot_ok
                 else f"HearthPilot 缺少 Python 依赖：{', '.join(pilot_missing)}"
             )
@@ -487,17 +498,18 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
     dotnet_bin = find_dotnet_binary(env)
     dotnet_rt_ok, dotnet_sdk_ok, dotnet_detail = _check_dotnet10(dotnet_bin, root, env)
 
-    exp_dll = root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
-    exp_csproj = root / "hearthpilot" / "exp" / "Experiment.csproj"
+    pilot_dir = _pilot_root(root)
+    exp_dll = pilot_dir / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    exp_csproj = pilot_dir / "exp" / "Experiment.csproj"
     dll_ok = exp_dll.is_file()
     if dll_ok:
         dll_detail = f"已编译就绪 ({exp_dll.relative_to(root)})"
     elif exp_csproj.is_file():
         dll_detail = "尚未编译（一键下载将还原 NuGet 并编译 FasterStone / Experiment.dll）"
     else:
-        dll_detail = "未找到 hearthpilot/exp/Experiment.csproj"
+        dll_detail = "未找到 HearthPilot/exp/Experiment.csproj"
 
-    ckpt_dir = root / "hearthpilot" / "checkpoints"
+    ckpt_dir = pilot_dir / "checkpoints"
     ckpts = sorted(ckpt_dir.glob("*.pt")) if ckpt_dir.is_dir() else []
     ckpt_ok = len(ckpts) > 0
     ckpt_detail = (
@@ -800,7 +812,7 @@ def _sync_python_environments(
         raise RuntimeError(f"同步操作层 Python 依赖失败（退出码 {rc}）。")
 
     # Explicitly install HearthPilot's own requirements.txt into the same .venv!
-    pilot_req = project_root / "hearthpilot" / "requirements.txt"
+    pilot_req = _pilot_root(project_root) / "requirements.txt"
     venv_py = find_venv_python(project_root)
     if include_pilot and not IS_WIN and pilot_req.is_file() and venv_py is not None:
         emit(f"[2/6] 正在同步 HearthPilot 推理层 Python 依赖 ({pilot_req.relative_to(project_root)})…")
@@ -837,7 +849,7 @@ def _sync_python_environments(
                 emit=emit,
             )
         if rc_pilot != 0:
-            raise RuntimeError(f"安装 hearthpilot/requirements.txt 失败（退出码 {rc_pilot}）。")
+            raise RuntimeError(f"安装 HearthPilot/requirements.txt 失败（退出码 {rc_pilot}）。")
 
 
 def _install_dotnet10_if_needed(
@@ -965,8 +977,9 @@ def _build_and_verify_simulator(
     env: dict[str, str],
     emit: Callable[[str], None],
 ) -> None:
-    exp_dll = project_root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
-    exp_csproj = project_root / "hearthpilot" / "exp" / "Experiment.csproj"
+    pilot_dir = _pilot_root(project_root)
+    exp_dll = pilot_dir / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    exp_csproj = pilot_dir / "exp" / "Experiment.csproj"
     if not exp_csproj.is_file():
         raise RuntimeError(f"未找到 HearthPilot C# 工程：{exp_csproj}")
 
@@ -976,7 +989,7 @@ def _build_and_verify_simulator(
         for nuget_src in mirror_cfg["nuget_sources"]:
             rc_res = _stream_command(
                 [dotnet_bin, "restore", str(exp_csproj), "--source", nuget_src],
-                cwd=project_root / "hearthpilot",
+                cwd=pilot_dir,
                 env=env,
                 emit=emit,
             )
@@ -987,7 +1000,7 @@ def _build_and_verify_simulator(
         if not restored:
             _stream_command(
                 [dotnet_bin, "restore", str(exp_csproj)],
-                cwd=project_root / "hearthpilot",
+                cwd=pilot_dir,
                 env=env,
                 emit=emit,
             )
@@ -995,14 +1008,14 @@ def _build_and_verify_simulator(
         emit("[4/6] 正在编译 HearthPilot FasterStone 离线模拟引擎 (Experiment.csproj -c Release)…")
         rc = _stream_command(
             [dotnet_bin, "build", str(exp_csproj), "-c", "Release", "--no-restore"],
-            cwd=project_root / "hearthpilot",
+            cwd=pilot_dir,
             env=env,
             emit=emit,
         )
         if rc != 0:
             rc = _stream_command(
                 [dotnet_bin, "build", str(exp_csproj), "-c", "Release"],
-                cwd=project_root / "hearthpilot",
+                cwd=pilot_dir,
                 env=env,
                 emit=emit,
             )
@@ -1014,7 +1027,7 @@ def _build_and_verify_simulator(
     emit("[4/6] 正在执行 HearthPilot 模拟器离线冒烟自检 (advisor-live-smoke)…")
     rc_smoke = _stream_command(
         [dotnet_bin, str(exp_dll), "advisor-live-smoke"],
-        cwd=project_root / "hearthpilot",
+        cwd=pilot_dir,
         env=env,
         emit=emit,
     )
@@ -1028,7 +1041,7 @@ def _download_checkpoint_if_missing(
     mirror_cfg: dict[str, Any],
     emit: Callable[[str], None],
 ) -> Path:
-    ckpt_dir = project_root / "hearthpilot" / "checkpoints"
+    ckpt_dir = _pilot_root(project_root) / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     existing = sorted(ckpt_dir.glob("*.pt"))
     target_ckpt = ckpt_dir / DEFAULT_CHECKPOINT_FILENAME
@@ -1105,7 +1118,7 @@ def _provision_hearthstone_log_config(
     emit: Callable[[str], None],
 ) -> None:
     venv_py = find_venv_python(project_root)
-    hs_cfg_py = project_root / "hearthpilot" / "client" / "hs_config.py"
+    hs_cfg_py = _pilot_root(project_root) / "client" / "hs_config.py"
     if not venv_py or not hs_cfg_py.is_file():
         return
     emit("[6/6] 正在通过 HearthPilot 自动校准《炉石传说》log.config 与 client.config（解除 10MB 日志上限）…")
@@ -1165,7 +1178,7 @@ def run_bootstrap_install(
         _provision_hearthstone_log_config(project_root=root, env=env, emit=log_fn)
         return probe_environment(root)
 
-    exp_dll = root / "hearthpilot" / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
+    exp_dll = _pilot_root(root) / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll"
     need_sdk = force_rebuild_dotnet or (not exp_dll.is_file())
     dotnet_bin = _install_dotnet10_if_needed(
         project_root=root,

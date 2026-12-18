@@ -12,6 +12,11 @@ __pycache__/
 # Runtime logs & local user config
 log/
 logs/
+hslegend-arriver/log/
+hslegend-arriver/logs/
+hslegend-arriver/ui_config.json
+hslegend-arriver/cumulative_stats.json
+hslegend-arriver/ui_log_last.txt
 arriver/log/
 arriver/logs/
 arriver/ui_config.json
@@ -37,17 +42,17 @@ desktop/web-dist/
 desktop/release/
 
 # HearthPilot C# build outputs & downloaded checkpoints
-hearthpilot/**/bin/
-hearthpilot/**/obj/
-hearthpilot/exp/bin/
-hearthpilot/exp/obj/
-hearthpilot/fasterstone/**/bin/
-hearthpilot/fasterstone/**/obj/
-hearthpilot/checkpoints/*.pt
-hearthpilot/checkpoints/*.downloading
-hearthpilot/data/
-hearthpilot/client/config.json
-hearthpilot/client/advisor_trace.log
+HearthPilot/**/bin/
+HearthPilot/**/obj/
+HearthPilot/exp/bin/
+HearthPilot/exp/obj/
+HearthPilot/fasterstone/**/bin/
+HearthPilot/fasterstone/**/obj/
+HearthPilot/checkpoints/*.pt
+HearthPilot/checkpoints/*.downloading
+HearthPilot/data/
+HearthPilot/client/config.json
+HearthPilot/client/advisor_trace.log
 
 # OS metadata
 .DS_Store

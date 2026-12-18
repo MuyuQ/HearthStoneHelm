@@ -29,7 +29,7 @@ import numpy as np
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-ARRIVER_ROOT = REPO_ROOT / "arriver"
+ARRIVER_ROOT = REPO_ROOT / "hslegend-arriver"
 SCRIPTS_ROOT = REPO_ROOT / "scripts"
 for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src"), str(SCRIPTS_ROOT)):
     if _p not in sys.path:
@@ -578,7 +578,7 @@ def test_recommendation_flow_postconditions_for_old_god_discover_target_assemble
 
 # ------------------------------------------------------------------ 4. Live Apple Silicon MPS Replay
 def test_real_mps_offline_power_log_replay():
-    ckpt = REPO_ROOT / "hearthpilot" / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
+    ckpt = REPO_ROOT / "HearthPilot" / "checkpoints" / "hearthpilot-r12a-eotv3-mild-18k.pt"
     if os.environ.get("CI") and not ckpt.exists():
         pytest.skip("Skipping live MPS replay on CI without downloaded .pt checkpoint")
     import replay_pilot

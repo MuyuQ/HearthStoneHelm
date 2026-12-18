@@ -40,8 +40,8 @@
     ],
     "extraResources": [
       {
-        "from": "../arriver",
-        "to": "backend/arriver",
+        "from": "../hslegend-arriver",
+        "to": "backend/hslegend-arriver",
         "filter": [
           "**/*",
           "!logs",
@@ -51,15 +51,21 @@
           "!**/__pycache__/**/*",
           "!**/*.py[cod]",
           "!ui_config.json",
+          "!cumulative_stats.json",
           "!ui_log_last.txt",
+          "!**/*.egg-info",
+          "!**/*.egg-info/**/*",
           "!**/.DS_Store"
         ]
       },
       {
-        "from": "../hearthpilot",
-        "to": "backend/hearthpilot",
+        "from": "../HearthPilot",
+        "to": "backend/HearthPilot",
         "filter": [
           "**/*",
+          "!.git",
+          "!**/.git",
+          "!**/.git/**/*",
           "!**/bin",
           "!**/bin/**/*",
           "!**/obj",

@@ -27,7 +27,11 @@ from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
-ARRIVER_ROOT = REPO_ROOT / "arriver"
+ARRIVER_ROOT = (
+    REPO_ROOT / "hslegend-arriver"
+    if (REPO_ROOT / "hslegend-arriver").is_dir()
+    else REPO_ROOT / "arriver"
+)
 for _p in (str(ARRIVER_ROOT), str(ARRIVER_ROOT / "src")):
     if _p not in sys.path:
         sys.path.insert(0, _p)

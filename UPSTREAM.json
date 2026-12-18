@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "upstreams": {
+    "HearthPilot": {
+      "repo": "https://github.com/AmazingAmbudance/HearthPilot.git",
+      "branch": "main",
+      "dir": "HearthPilot",
+      "mode": "submodule",
+      "commit": "f41724321d590a845d2ec5fd2947a273582f3d6f",
+      "patches_dir": "patches/HearthPilot",
+      "notes": "Pure git submodule. Keep working tree clean; store any future local patches as numbered *.patch files in patches/HearthPilot/."
+    },
+    "hslegend-arriver": {
+      "repo": "https://gitee.com/donaldyip/hslegend-arriver.git",
+      "branch": "main",
+      "dir": "hslegend-arriver",
+      "mode": "three-way-merge",
+      "commit": "f55b499fbb3a24369687928d6eade389d87819e7",
+      "tag": "v2026.12.14",
+      "ignore_paths": [
+        ".git",
+        ".github",
+        ".gitignore",
+        "docs",
+        "tests",
+        "tools",
+        "search",
+        "web",
+        "overlay_qt.py",
+        "setup_bootstrap.py",
+        "update_check.py",
+        "update_installer.py",
+        "pyproject.toml",
+        "uv.lock",
+        "README.md",
+        "LICENSE",
+        "*.bat",
+        "*.spec"
+      ],
+      "notes": "Tracked inside main repository for clean 3-way merges (git merge-file) and Gitee-free CI builds."
+    }
+  }
+}

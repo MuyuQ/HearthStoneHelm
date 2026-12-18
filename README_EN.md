@@ -95,10 +95,10 @@ HearthPilot mode requires both the **Operation Layer Python environment** and th
 | Component | Layer | Automated Provisioning |
 | :--- | :--- | :--- |
 | **`uv` + Operation Layer Python `3.12`** | Operation (`pyproject.toml`) | Installs `uv`, creates `.venv`, and syncs `OpenCV`, `Pillow`, and `PyObjC / Quartz` (macOS native window & input drivers) |
-| **`HearthPilot` Python Inference Env** | Strategy (`hearthpilot/requirements.txt`) | Installs and verifies `PyTorch >= 2.3` (Apple Silicon `MPS` acceleration enabled automatically) and `NumPy` |
-| **`.NET 10 SDK (>= 10.0.402)`** | Strategy (`hearthpilot/fasterstone/global.json`) | Verifies `.NET 10.0.402+` (`arm64`) SDK and automatically installs it into `~/.dotnet` when missing or outdated |
-| **`FasterStone` C# Simulator** | Strategy (`hearthpilot/exp/Experiment.csproj`) | Restores NuGet packages, builds `Experiment.dll` (`Release`), and runs `advisor-live-smoke` verification |
-| **Neural Policy-Value Checkpoint (`.pt`)** | Strategy (`hearthpilot/checkpoints/`) | Automatically downloads `hearthpilot-r12a-eotv3-mild-18k.pt` (~52 MB) if missing and verifies its official `SHA-256` checksum |
+| **`HearthPilot` Python Inference Env** | Strategy (`HearthPilot/requirements.txt`) | Installs and verifies `PyTorch >= 2.3` (Apple Silicon `MPS` acceleration enabled automatically) and `NumPy` |
+| **`.NET 10 SDK (>= 10.0.402)`** | Strategy (`HearthPilot/fasterstone/global.json`) | Verifies `.NET 10.0.402+` (`arm64`) SDK and automatically installs it into `~/.dotnet` when missing or outdated |
+| **`FasterStone` C# Simulator** | Strategy (`HearthPilot/exp/Experiment.csproj`) | Restores NuGet packages, builds `Experiment.dll` (`Release`), and runs `advisor-live-smoke` verification |
+| **Neural Policy-Value Checkpoint (`.pt`)** | Strategy (`HearthPilot/checkpoints/`) | Automatically downloads `hearthpilot-r12a-eotv3-mild-18k.pt` (~52 MB) if missing and verifies its official `SHA-256` checksum |
 | **Hearthstone Client Logging** | Game Config (`log.config` / `client.config`) | Provisions `[Power]`, `[Decks]`, and `[LoadingScreen]` logging and removes the `10MB` log truncation cap |
 
 #### Built-in Package Mirror Sources (Selectable in UI & CLI)
@@ -131,8 +131,10 @@ python3 scripts/env_bootstrap.py --mirror ustc
 - **Download from [GitHub Latest Release](https://github.com/xingbofeng/HearthStoneHelm/releases/latest)**:
   - **macOS Apple Silicon**: Grab `HearthStoneHelm-*-arm64.dmg` (or `*-arm64-mac.zip`), drag **`HearthStoneHelm.app`** into `/Applications`, and launch it;
   - **Windows 10 / 11 (`x64`)**: Grab `HearthStoneHelm-Setup-*-win-x64.exe` or `HearthStoneHelm-Portable-*-win-x64.exe` and launch it (approves native UAC Administrator elevation automatically).
-- **Run Desktop Client from Source**:
+- **Run Desktop Client from Source** (clone with `--recursive` to fetch the `HearthPilot` submodule):
   ```bash
+  git clone --recursive https://github.com/xingbofeng/HearthStoneHelm.git
+  # Or run `make submodule-init` inside an existing clone
   pnpm --dir desktop start
   ```
 
@@ -145,7 +147,7 @@ Once inside the **Cockpit**:
 
 ```bash
 # 20-point environment & OS permission self-check
-uv run python arriver/selfcheck.py
+uv run python hslegend-arriver/selfcheck.py
 
 # Offline Power.log neural inference replay test
 uv run python scripts/replay_pilot.py
@@ -180,7 +182,7 @@ HearthStoneHelm includes a full built-in **Model Training** workbench (and the f
 
 The Electron client manages the local `:8765` Python server and its `.NET 10` / `PyTorch` child inference process tree end-to-end:
 
-1. **Auto-Spawn & Orphan Adoption**: On launch, Electron probes `arriver/log/ui_port.txt` and `127.0.0.1:8765..8768` (with explicit loopback proxy-bypass rules so system proxies never cause blank screens). If no backend is active, it spawns `arriver/web_ui.py --no-browser` in an isolated process group; if a previous local instance exists, it adopts ownership via `token`.
+1. **Auto-Spawn & Orphan Adoption**: On launch, Electron probes `hslegend-arriver/log/ui_port.txt` and `127.0.0.1:8765..8768` (with explicit loopback proxy-bypass rules so system proxies never cause blank screens). If no backend is active, it spawns `hslegend-arriver/web_ui.py --no-browser` in an isolated process group; if a previous local instance exists, it adopts ownership via `token`.
 2. **Accidental-Close Protection**: Clicking the window close button `✕` **while a match is actively running** hides the window to the Dock so your ranked game is uninterrupted; clicking `✕` **while idle** or pressing **`Cmd + Q`** performs a full shutdown.
 3. **3-Tier Zero-Orphan Shutdown**:
    - **Tier 1 (Graceful Stop)**: Sends `POST /api/cancel` + `POST /api/serve/stop` so `web_ui.py` halts the FSM, calls `HearthPilotPlanner.close()` to terminate `autostone_advisor_bridge.py` and `dotnet Experiment.dll` (explicitly sparing *Hearthstone* and *Battle.net*), removes `log/ui_port.txt`, and exits;
@@ -189,19 +191,89 @@ The Electron client manages the local `:8765` Python server and its `.NET 10` / 
 
 ---
 
-### 5. Upgrading Upstream Models & Engine
+### 5. Dual-Upstream Update & Patch Maintenance Guide
 
-`./hearthpilot/` preserves the clean upstream layout so models and simulator updates drop in without repackaging Electron:
+HearthStoneHelm pins both upstream baselines in [`UPSTREAM.json`](UPSTREAM.json) and provides standardized one-command update workflows:
+
+- **`HearthPilot/`** ([`AmazingAmbudance/HearthPilot`](https://github.com/AmazingAmbudance/HearthPilot)): Managed as a **pure Git Submodule + numbered patch queue ([`patches/HearthPilot/`](patches/HearthPilot/README.md))** with zero invasive edits inside the submodule.
+- **`hslegend-arriver/`** ([`donaldyip/hslegend-arriver`](https://gitee.com/donaldyip/hslegend-arriver)): Tracked inside the main repository (preserving 1:1 relative paths) and synced via **pinned-baseline `git merge-file` 3-way merges**, keeping GitHub Actions CI Gitee-free while preserving clean diffs and PR ergonomics.
+
+#### (1) Check Both Upstreams for New Commits
 
 ```bash
-# Inspect active checkpoint, inference device (MPS/CPU), and .NET worker status
+make upstream-check
+# Equivalent to: python3 scripts/sync_upstream.py check
+```
+
+This compares both GitHub `HearthPilot` and Gitee `hslegend-arriver` against `UPSTREAM.json` and classifies incoming upstream changes into `files_fast_forward`, `files_three_way_merge`, and `files_ignored`.
+
+#### (2) Upgrade Only the `HearthPilot` Neural Checkpoint (`.pt`, No Rebuild Required)
+
+```bash
+# Inspect active checkpoint, inference device (MPS / CUDA / CPU), and .NET worker status
 uv run python scripts/update_pilot.py status
 
-# Switch to and hot-verify a new upstream .pt checkpoint
+# Import, activate, and hot-verify a new upstream .pt checkpoint via offline Power.log replay
 uv run python scripts/update_pilot.py use /path/to/new-checkpoint.pt
+```
 
-# Sync latest upstream HearthPilot source and rebuild .NET 10 Experiment.dll
-uv run python scripts/update_pilot.py sync-upstream https://github.com/AmazingAmbudance/HearthPilot.git
+#### (3) Update Upstream `HearthPilot` Source (Submodule + Patch Replay + Simulator Rebuild)
+
+```bash
+# 1. Fetch latest HearthPilot commit, idempotently replay patches/HearthPilot/*.patch,
+#    update UPSTREAM.json, and rebuild Experiment.dll when .NET 10 SDK is installed
+make sync-pilot
+# Or pin to a specific tag/commit:
+# python3 scripts/sync_upstream.py sync-pilot --target <tag-or-sha>
+
+# 2. Run the full regression & offline replay test suite
+make test
+
+# 3. Commit the updated submodule pointer and UPSTREAM.json
+git add HearthPilot UPSTREAM.json
+git commit -m "chore(upstream): sync HearthPilot to <short-sha>"
+```
+
+> **How to add a local patch to `HearthPilot` (prefer handling it in `hslegend-arriver/src/hslegend/adapters/hearthpilot/` first; use a patch only when upstream source must change)**:
+> 1. Edit files inside `HearthPilot/` and verify locally;
+> 2. Run `make export-pilot-patch NAME=fix-xxx` to export `patches/HearthPilot/0001-fix-xxx.patch`;
+> 3. Run `python3 scripts/apply_patches.py reset && make apply-patches` to verify idempotent replay (`reset` only reverts tracked files and preserves `checkpoints/*.pt` and build outputs);
+> 4. Commit the `.patch` file; CI and contributors automatically replay it via `make submodule-init` / `make apply-patches`.
+
+#### (4) Sync Upstream Gitee `donaldyip/hslegend-arriver` (3-Way Merge)
+
+```bash
+# 1. Dry-run first (read-only preview of fast-forward & 3-way merge files)
+make sync-arriver-dry
+
+# 2. Run the 3-way merge (automatically skips ignore_paths such as overlay_qt.py / web/ / tests/ / *.bat)
+make sync-arriver
+# Or target a specific tag/commit:
+# python3 scripts/sync_upstream.py sync-arriver --target <tag-or-sha>
+
+# 3. Inspect results:
+#    - Zero conflicts: UPSTREAM.json's hslegend-arriver.commit is bumped automatically.
+#    - Conflicts: standard <<<<<<< / ======= / >>>>>>> markers are written to the conflicting files;
+#      resolve them, update hslegend-arriver.commit in UPSTREAM.json, and verify.
+
+# 4. Run full tests & local build before committing
+make test
+git add hslegend-arriver UPSTREAM.json
+git commit -m "chore(upstream): sync hslegend-arriver to <tag-or-sha>"
+```
+
+To audit all local modifications and additions in `hslegend-arriver/` relative to the pinned upstream baseline at any time:
+
+```bash
+make arriver-diff
+```
+
+#### (5) Updating a Local Clone After Pulling Changes
+
+```bash
+git pull
+make submodule-init   # Sync HearthPilot submodule and idempotently replay patches/HearthPilot/*.patch
+uv sync --frozen --group pilot
 ```
 
 ---
@@ -213,23 +285,26 @@ uv run python scripts/update_pilot.py sync-upstream https://github.com/AmazingAm
 The system is organized into four strictly decoupled layers from top to bottom:
 
 1. **Desktop Client Shell (`desktop/` + `frontend/`)**: Electron host and React + Ant Design 5 dual-theme UI handling deck selection & deckstring copying, live strategy-chain visualization, risk/humanization settings, multi-mirror environment setup, and `:8765` process tree lifecycle management.
-2. **Strategy & Inference Layer (`hearthpilot/` + `HearthPilotPlanner`)**: Incrementally parses `Power.log` and `Decks.log`, enumerates legal moves and runs Gumbel / Beam EV lookahead in the `.NET 10 FasterStone` simulator, and evaluates states (including Rewind timeline outcomes) with the `PyTorch` policy-value network.
+2. **Strategy & Inference Layer (`HearthPilot/` + `HearthPilotPlanner`)**: Incrementally parses `Power.log` and `Decks.log`, enumerates legal moves and runs Gumbel / Beam EV lookahead in the `.NET 10 FasterStone` simulator, and evaluates states (including Rewind timeline outcomes) with the `PyTorch` policy-value network.
 3. **Decoupled API Contract & Operation FSM Layer (`DecisionEnginePort` → `OperationLayer` / `FSM_action`)**: Bridges strategy and execution strictly through pure value objects (`ProposedAction` / `SlotRef`); the operation layer imports zero PyTorch or .NET modules and owns match FSM transitions, log postcondition verification, special-card hotfixes, humanized Bezier motion, and the `Resident` watchdog.
-4. **OS Platform Adapter (`arriver/src/hslegend/adapters/platform/`)**: Provides complete native drivers for Apple Silicon macOS (`Quartz CGWindowList`, native `CGEvent` drag events, centered `16:9` letterbox mapping, Retina `mss` capture, Apple `Vision.framework` OCR, automated reconnect, and Battle.net patch recovery), alongside Win32 window and input drivers for Windows.
+4. **OS Platform Adapter (`hslegend-arriver/src/hslegend/adapters/platform/`)**: Provides complete native drivers for Apple Silicon macOS (`Quartz CGWindowList`, native `CGEvent` drag events, centered `16:9` letterbox mapping, Retina `mss` capture, Apple `Vision.framework` OCR, automated reconnect, and Battle.net patch recovery), alongside Win32 window and input drivers for Windows.
 
 ---
 
 ## Directory Structure & Upstream Alignment
 
-To eliminate loose root-level Python files and make tracking upstream updates from both **HearthPilot** and **HSLegendArriver** effortless, each upstream codebase is preserved in its own `1:1` top-level directory (`hearthpilot/` and `arriver/`), while our custom OS adapters, decoupled strategy bridge, and desktop client live in dedicated isolated modules:
+Both upstream codebases use their exact official repository names (case-sensitive: `HearthPilot/` and `hslegend-arriver/`), with pinned upstream commits tracked in [`UPSTREAM.json`](UPSTREAM.json):
 
 ```text
 HearthStoneHelm/
 ├── README.md / README_EN.md       # Bilingual (Chinese & English) documentation
-├── Makefile                       # Unified build & release targets (Local macOS fixed-signing / Remote CI / Windows)
+├── UPSTREAM.json                  # Exact pinned commits & ignore rules for both upstreams
+├── .gitmodules                    # HearthPilot Git Submodule definition
+├── Makefile                       # Unified build, release, test & upstream sync targets
 ├── LICENSE                        # AGPL-3.0 license
 ├── pyproject.toml / uv.lock       # Unified Python 3.12 package & dependency manifest
 ├── assets/                        # Brand icon & light-mode bilingual architecture diagrams
+├── patches/HearthPilot/           # ★ [Patch Queue] Ordered *.patch files for HearthPilot submodule (currently empty)
 │
 ├── desktop/                       # ★ [Custom · Desktop Host] Electron shell (Apple Silicon macOS & Windows packaging)
 │   ├── main.cjs / preload.cjs     #   :8765 process-tree lifecycle, 3-tier zero-orphan shutdown, theme persistence & native menus
@@ -238,22 +313,24 @@ HearthStoneHelm/
 │   └── web-dist/ & splash.html    #   Bundled React + Ant Design 5 app (launches 3-step onboarding wizard when perms/deps missing)
 │
 ├── frontend/                      # ★ [Custom · WebUI Frontend] React 18 + TypeScript + Ant Design 5
-│   └── src/components/            #   Light/dark cockpit (Auto vs Read-Only AI Hint), Match HUD, 3-step onboarding, risk/human panels
+│   └── src/components/            #   Light/dark cockpit, Model Training Center, Match HUD, 3-step onboarding, risk/human panels
 │
-├── scripts/                       # ★ [Custom · Bootstrap & Upgrade Tooling]
+├── scripts/                       # ★ [Custom · Bootstrap, Patching & Upstream Sync Tooling]
 │   ├── env_bootstrap.py           #   6-stage Operation + HearthPilot installer (Tsinghua TUNA / USTC / Official mirrors)
-│   ├── update_pilot.py            #   Upstream HearthPilot checkpoint hot-switcher & source sync tool
+│   ├── apply_patches.py           #   Idempotent patch apply / export / reset tool for HearthPilot submodule
+│   ├── sync_upstream.py           #   Dual-upstream checker, submodule sync & 3-way merge tool for hslegend-arriver
+│   ├── update_pilot.py            #   Upstream HearthPilot checkpoint hot-switcher & status probe
 │   └── replay_pilot.py            #   Offline Power.log -> HearthPilot -> OperationLayer end-to-end replay verifier
 │
-├── hearthpilot/                   # ◆ [Upstream 1:1 · Pure Unmodified Vendor Tree] AmazingAmbudance/HearthPilot
+├── HearthPilot/                   # ◆ [Git Submodule · 100% Pure Upstream] AmazingAmbudance/HearthPilot
 │   ├── client/                    #   [Upstream] Incremental Power.log / Decks.log state parser & Hearthstone log config
-│   ├── exp/                       #   [Upstream] AutoStoneNet PyTorch inference bridge & 52 Standard deck catalog
+│   ├── exp/                       #   [Upstream] AutoStoneNet PyTorch inference bridge, training scripts & 52 Standard decks
 │   ├── fasterstone/               #   [Upstream] .NET 10 offline Hearthstone rule simulator & search worker (SabberStoneCore + HsSim)
-│   ├── checkpoints/               #   [Upstream Weights] Neural checkpoints (.pt) & SHA256SUMS.txt
+│   ├── checkpoints/               #   [Local Weights · gitignored] Neural checkpoints (.pt) & SHA256SUMS.txt
 │   └── requirements.txt           #   [Upstream] HearthPilot Python dependency manifest
 │
-├── arriver/                       # ◆ [Upstream 1:1 Operation Chassis + Platform Hooks] tomoe1-1/HSArriver-Moyu (HSLegendArriver)
-│   ├── FSM_action.py              #   [Upstream Chassis + Platform Hooks] Main battle FSM loop (1:1 relative path for easy git diff)
+├── hslegend-arriver/              # ◆ [Upstream 1:1 Operation Chassis + Platform Extensions] donaldyip/hslegend-arriver (Gitee)
+│   ├── FSM_action.py              #   [Upstream Chassis + Platform Hooks] Main battle FSM loop (1:1 relative path for 3-way merge)
 │   ├── web_ui.py / hsctl.py       #   [Upstream Chassis + API Extensions] Local :8765 HTTP API server, Resident watchdog & CLI
 │   ├── click.py / manual_controller.py / battle_entry.py / log_op.py / log_state.py ...
 │   ├── calibrate_roi.py / region_overlay.py / screen_regions.py # Windows Box ROI validation, dark-red header detector & 15-target overlay calibrator
@@ -264,18 +341,20 @@ HearthStoneHelm/
 │       ├── domain/ & application/ #   [Upstream Chassis] Domain action contracts (ProposedAction) & postcondition flow (RecommendationFlow)
 │       └── adapters/
 │           ├── legacy/ & arriving/#   [Upstream Chassis] Old Gods / Assemble / Discover / Rewind / Location action mappers & hotfixes
-│           ├── hearthpilot/       #   ★ [Custom · Decoupled Strategy Bridge] HearthPilotPlanner implementing DecisionEnginePort
+│           ├── hearthpilot/       #   ★ [Custom · Strategy & Training Bridge] HearthPilotPlanner, local training & paired evaluation services
 │           └── platform/          #   ★ [Custom · OS Platform Adapter] Apple Silicon macOS drivers (Quartz / 16:9 / Vision OCR / Battle.net heal) + Windows Win32 adapters
 │
 └── tests/                         # ★ [Custom · White-Box Regression Suite]
     ├── fixtures/                  #   Real Standard ladder Power.log replay fixtures
     ├── test_macos_port_and_pilot.py # macOS geometry, mechanics (Old Gods/Assemble/Discover/Rewind) & live inference replay unit tests
+    ├── test_training_center.py    #   Local model training, paired evaluation, accelerator cleanup, pause/resume & model management tests
+    ├── test_upstream_tooling.py   #   Submodule patch-queue & Gitee 3-way merge unit tests
     └── test_windows_modes.py      #   Windows 3-mode switching, Box launcher/restart, panel detection & watchdog regression tests
 ```
 
-> **Upstream Sync Workflow**:
-> - **Updating Strategy & Simulation (`HearthPilot`)**: `hearthpilot/` contains zero operation-layer modifications—run `uv run python scripts/update_pilot.py sync-upstream` or drop new `.pt` weights directly into `hearthpilot/checkpoints/`.
-> - **Merging Execution Hotfixes (`HSArriver-Moyu / HSLegendArriver`)**: `arriver/` mirrors the exact root layout of upstream [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu), allowing direct `git diff --no-index <upstream-dir> ./arriver` to cherry-pick upstream card-mechanics fixes cleanly without touching `arriver/src/hslegend/adapters/hearthpilot/` or `platform/`.
+> **Upstream Sync & Patching Workflow**:
+> - **Updating Strategy & Simulation (`HearthPilot`)**: `HearthPilot/` is a clean Git Submodule—run `make sync-pilot` to fetch upstream, replay any `patches/HearthPilot/*.patch` files, and rebuild `Experiment.dll`. To add a local patch in the future, edit inside `HearthPilot/` and run `make export-pilot-patch NAME=your-change`.
+> - **Merging Operation Layer Upstream (`donaldyip/hslegend-arriver`)**: Run `make upstream-check` to inspect new Gitee commits, `make sync-arriver-dry` to preview the merge plan, and `make sync-arriver` to fast-forward untouched files and 3-way merge (`git merge-file`) locally modified files cleanly without affecting `hslegend-arriver/src/hslegend/adapters/hearthpilot/` or `platform/`.
 
 ---
 
@@ -308,6 +387,9 @@ The root [`Makefile`](Makefile) cleanly separates **local development & persiste
 | **Local Windows** | `make run-win` | Runs `pack-win-local` and launches `HearthStoneHelm.exe` elevated via Explorer |
 | **Local Windows** | `make verify-win-manifest` | Verifies embedded `requireAdministrator` manifest in built Windows `.exe` binaries |
 | **Remote CI Windows** | `make release-win` / `make ci-win` | Runs full test suite, builds Windows Setup & Portable `.exe`, verifies UAC manifest, and writes `dist/win/SHA256SUMS.txt` |
+| **Upstream & Patches** | `make upstream-check` | Checks both `HearthPilot` (GitHub) and `hslegend-arriver` (Gitee) for new upstream commits |
+| **Upstream & Patches** | `make sync-pilot` / `make apply-patches` | Updates the `HearthPilot` submodule and idempotently replays `patches/HearthPilot/*.patch` |
+| **Upstream & Patches** | `make sync-arriver-dry` / `make sync-arriver` | Dry-runs or executes a 3-way merge from Gitee `hslegend-arriver` and updates `UPSTREAM.json` |
 | **Cleanup** | `make clean` | Removes `frontend/dist`, `desktop/web-dist`, `desktop/release`, and `dist/` |
 
 ### 3. Persistent macOS Code Signing & CI Isolation
@@ -334,7 +416,7 @@ For rapid UI or backend iteration without repackaging `.app`:
 
 ```bash
 # Terminal 1: Start local :8765 backend
-uv run python arriver/web_ui.py --no-browser
+uv run python hslegend-arriver/web_ui.py --no-browser
 
 # Terminal 2: Start Vite HMR dev server (or `pnpm --dir desktop start` for live Electron dev)
 pnpm --dir frontend run dev
@@ -347,7 +429,7 @@ pnpm --dir frontend run dev
 | Project | Repository | Reference Version / Tag / Commit ID | Role & Contribution |
 | :--- | :--- | :--- | :--- |
 | **HearthPilot** | [AmazingAmbudance/HearthPilot](https://github.com/AmazingAmbudance/HearthPilot) | Commit `f417243` · Release `V6` · Patch `37.2.2` Build `260747`<br/>Checkpoint `hearthpilot-r12a-eotv3-mild-18k.pt` | Strategy & neural-search inference engine (`.NET 10` search worker, `AutoStoneNet` policy-value network, 52 Standard deck profiles, and `Power.log` state parser) |
-| **HSLegendArriver (original Arriver)** | [donaldyip/hslegend-arriver (Gitee)](https://gitee.com/donaldyip/hslegend-arriver) | Upstream baseline `v2026.10.24` · Commit `53919aa` | Original upstream for the Arriver operation layer, including the battle state machine and Box recommendation workflow |
+| **HSLegendArriver (original Arriver)** | [donaldyip/hslegend-arriver (Gitee)](https://gitee.com/donaldyip/hslegend-arriver) | Tag `v2026.12.14` · `main` Commit `f55b499` (`develop` `4d73db4`) | Direct upstream baseline for `hslegend-arriver/`, providing the battle state machine, Box DOM/OCR execution, postcondition checks, and Resident watchdog |
 | **HSArriver-Moyu** | [tomoe1-1/HSArriver-Moyu](https://github.com/tomoe1-1/HSArriver-Moyu) | Tag `v2026.11.10` · Commit `4a8ced1` | Derived from HSLegendArriver and referenced for log postcondition checks, Old Gods / Assemble / Discover / Rewind fixes, mouse trajectories, surrender rules, and the `Resident` watchdog |
 | **AutoHS** | [learnerLj/AutoHS](https://github.com/learnerLj/AutoHS)<br/>[Yiyuan-Dong/AutoHS](https://github.com/Yiyuan-Dong/AutoHS) | Commit `3becbf3` (`learnerLj/AutoHS`) | Early FSM lineage and macOS adaptation reference (Quartz window discovery, `16:9` centered coordinate mapping, Unity `LeftMouseDragged` drag compatibility, and Apple Vision OCR) |
 | **FasterStone / SoloStone** | [KeyStarr/SoloStone](https://github.com/KeyStarr/SoloStone) | Commit `8f58654` (Patch `37.0.0`) | High-speed Copy-on-Write offline *Hearthstone* rules simulation baseline |

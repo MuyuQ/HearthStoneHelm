@@ -116,11 +116,16 @@ function buildWindowsEnvProbeFallback({
   ]
     .filter(Boolean)
     .find((p) => existsSync(p)) || null;
-  const expDll = projectRoot
-    ? pathMod.join(projectRoot, 'hearthpilot', 'exp', 'bin', 'Release', 'net10.0', 'Experiment.dll')
+  const pilotRoot = projectRoot
+    ? (existsSync(pathMod.join(projectRoot, 'HearthPilot'))
+        ? pathMod.join(projectRoot, 'HearthPilot')
+        : pathMod.join(projectRoot, 'hearthpilot'))
+    : '';
+  const expDll = pilotRoot
+    ? pathMod.join(pilotRoot, 'exp', 'bin', 'Release', 'net10.0', 'Experiment.dll')
     : '';
   const hasSim = Boolean(expDll && existsSync(expDll));
-  const ckptDir = projectRoot ? pathMod.join(projectRoot, 'hearthpilot', 'checkpoints') : '';
+  const ckptDir = pilotRoot ? pathMod.join(pilotRoot, 'checkpoints') : '';
   let hasCkpt = false;
   try {
     if (ckptDir && existsSync(ckptDir)) {
