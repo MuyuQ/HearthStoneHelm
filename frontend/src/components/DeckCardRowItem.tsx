@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Popover, Space, Spin, Tag, Typography } from 'antd';
 import type { DeckCardRow } from '../types';
 import { getCardRenderUrls, getCardTileUrls } from '../utils/hearthstoneArt';
@@ -32,6 +32,7 @@ const CardFullPreview: React.FC<CardFullPreviewProps> = ({ card, isSideboard }) 
   const renderUrls = useMemo(() => getCardRenderUrls(card.id), [card.id]);
   const [urlIndex, setUrlIndex] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     setUrlIndex(0);
@@ -39,6 +40,13 @@ const CardFullPreview: React.FC<CardFullPreviewProps> = ({ card, isSideboard }) 
   }, [card.id]);
 
   const currentUrl = urlIndex < renderUrls.length ? renderUrls[urlIndex] : null;
+
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [currentUrl]);
   const rZh = rarityZh(card.rarity);
 
   if (!currentUrl) {
@@ -99,6 +107,7 @@ const CardFullPreview: React.FC<CardFullPreviewProps> = ({ card, isSideboard }) 
         </div>
       )}
       <img
+        ref={imgRef}
         key={currentUrl}
         src={currentUrl}
         alt={card.name}
@@ -124,7 +133,6 @@ export const DeckCardRowItem: React.FC<DeckCardRowItemProps> = ({ card, isSidebo
   const tileUrls = useMemo(() => getCardTileUrls(card.id), [card.id]);
   const [tileIndex, setTileIndex] = useState(0);
   const [tileLoaded, setTileLoaded] = useState(false);
-  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     setTileIndex(0);
@@ -137,11 +145,10 @@ export const DeckCardRowItem: React.FC<DeckCardRowItemProps> = ({ card, isSidebo
 
   return (
     <Popover
-      open={previewOpen}
-      onOpenChange={setPreviewOpen}
       trigger="hover"
       placement="right"
       arrow={false}
+      zIndex={2000}
       mouseEnterDelay={0.12}
       mouseLeaveDelay={0.05}
       classNames={{ root: 'hs-card-preview-popover' }}
@@ -152,7 +159,7 @@ export const DeckCardRowItem: React.FC<DeckCardRowItemProps> = ({ card, isSidebo
           padding: 0,
         },
       }}
-      content={previewOpen ? <CardFullPreview card={card} isSideboard={isSideboard} /> : null}
+      content={<CardFullPreview card={card} isSideboard={isSideboard} />}
     >
       <div
         className={`hs-deck-card-row ${tileUrl && tileLoaded ? 'has-tile-art' : ''} ${

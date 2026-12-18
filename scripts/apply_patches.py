@@ -194,7 +194,18 @@ def export_patch(repo_root: Path, name: str, target: str = "HearthPilot") -> Pat
     return out_path
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfig = getattr(stream, "reconfigure", None)
+        if callable(reconfig):
+            try:
+                reconfig(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="HearthStoneHelm 上游 Submodule 补丁管理工具")
     parser.add_argument("--repo-root", default=str(DEFAULT_REPO_ROOT), help="仓库根目录")
     parser.add_argument("--target", default="HearthPilot", help="目标 submodule 名称（默认 HearthPilot）")

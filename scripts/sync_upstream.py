@@ -503,7 +503,18 @@ def arriver_diff(repo_root: Path, *, repo_url_override: str | None = None) -> di
     }
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfig = getattr(stream, "reconfigure", None)
+        if callable(reconfig):
+            try:
+                reconfig(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="HearthStoneHelm 双上游检查与三方合并同步工具")
     parser.add_argument("--repo-root", default=str(DEFAULT_REPO_ROOT), help="仓库根目录")
     sub = parser.add_subparsers(dest="command", required=True)
