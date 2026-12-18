@@ -7999,7 +7999,7 @@ def main():
         print("[WARN] [port] CLI 将扫描候选端口。", file=sys.stderr)
     threading.Thread(target=server.serve_forever, name="hs-web", daemon=True).start()
     suffix = "（系统自动分配）" if os_assigned else ""
-    _log("SYS", f"Web 控制台已启动，监听地址：http://{HOST}:{port}{suffix}")
+    hs_logging.write_runtime_log(RUNTIME_LOG, "SYS", f"Web 控制台已启动，监听地址：http://{HOST}:{port}{suffix}")
 
     # 耗时/跨权限操作延后到端口绑定之后再后台执行，确保网页立即可访问。
     def _deferred_startup_work():
