@@ -13,7 +13,7 @@ NAME = "HearthStoneHelm"
 DISPLAY_NAME = "炉石星舵 · HearthStoneHelm"
 
 #: 版本号 = 发布日期，格式 ``YYYY.MM.DD``。
-VERSION = "2026.12.17"
+VERSION = "2026.12.19"
 
 ROOT = Path(__file__).resolve().parent
 
