@@ -61,7 +61,7 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --frozen
+      - run: uv sync --frozen --group pilot
       - run: uv run --no-sync pytest -q
       - run: uv run --no-sync python scripts/env_bootstrap.py --probe-json
       - uses: actions/setup-dotnet@v4
