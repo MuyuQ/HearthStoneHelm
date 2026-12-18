@@ -253,10 +253,23 @@ export interface TrainingHardwareInfo {
   hardware_label: string;
   torch_ok: boolean;
   torch_version: string;
+  torch_cuda_version?: string;
   device: 'mps' | 'cuda' | 'cpu' | string;
   gpu_name: string;
+  nvidia_gpu_name?: string;
+  nvidia_driver_version?: string;
+  cuda_upgrade_recommended?: boolean;
   device_badge: string;
   start_button_device: string;
+}
+
+export interface TrainingCudaUpgradeStatus {
+  ok: boolean;
+  running: boolean;
+  succeeded: boolean;
+  error?: string | null;
+  logs: string[];
+  finished_at?: number | null;
 }
 
 export interface TrainingEnvComponent {

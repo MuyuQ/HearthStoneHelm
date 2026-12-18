@@ -26,6 +26,7 @@ import type {
   TrainingLearningCurve,
   TrainingOverviewResponse,
   TrainingPlanRecommendation,
+  TrainingCudaUpgradeStatus,
 } from './types';
 import type { OverlayData } from './matchView';
 
@@ -451,6 +452,19 @@ export const api = {
   // ---------------- HearthPilot 模型训练 / 效果评测 / 模型管理 ----------------
   getTrainingOverview: () =>
     requestJson<TrainingOverviewResponse>('/api/training/overview', undefined, 15000),
+
+  getTrainingCudaStatus: () =>
+    requestJson<TrainingCudaUpgradeStatus>('/api/training/cuda/status', undefined, 8000),
+
+  installTrainingCuda: (mirror: 'tuna' | 'ustc' | 'official' = 'tuna') =>
+    requestJson<{ ok: boolean; status?: TrainingCudaUpgradeStatus; error?: string }>(
+      '/api/training/cuda/install',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mirror }),
+      },
+      15000
+    ),
 
   getTrainingLearningCurve: (modelId: string) =>
     requestJson<{ ok: boolean; curve?: TrainingLearningCurve; error?: string }>(

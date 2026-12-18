@@ -532,7 +532,7 @@ DEFAULT_BOX_FALLBACK = {
 #   ocr_fallback             ：OCR 兜底总开关（已用 DOM 替代的字段才受影响）：
 #                              True = DOM 读不到时退回截图 OCR；False = 严格 DOM，绝不截图
 DEFAULT_BOX_DOM = {
-    "enabled": sys.platform == "win32",
+    "enabled": False,
     "port": 9222,
     "stable_interval_seconds": 0.12,
     "read_timeout_seconds": 1.5,
@@ -673,12 +673,13 @@ def strategy_choices() -> dict:
 
 
 def strategy_setting() -> str:
-    """读取 ui_config.json 里的策略选择（未选或不在训练卡组中时返回空串，要求用户在界面选择确认）。"""
+    """读取 ui_config.json 里的策略选择（Windows 首次未选时默认盒子模式，macOS 返回空串要求选择）。"""
     key = _load_ui_config().get("strategy")
     if isinstance(key, dict):            # 兼容 {"key": "..."} 的写法
         key = key.get("key")
     choices = strategy_choices()
-    return key if (isinstance(key, str) and key in choices) else DEFAULT_STRATEGY
+    default_key = STRATEGY_BOX if (sys.platform == "win32" and STRATEGY_BOX in choices) else DEFAULT_STRATEGY
+    return key if (isinstance(key, str) and key in choices) else default_key
 
 
 def strategy_label(key: str = None) -> str:
@@ -694,9 +695,7 @@ def uses_box_ai(key: str | None = None) -> bool:
     if sys.platform != "win32":
         return False
     if key is None:
-        key = _load_ui_config().get("strategy")
-        if isinstance(key, dict):
-            key = key.get("key")
+        key = strategy_setting()
     return key == STRATEGY_BOX
 
 

@@ -3,8 +3,10 @@ const {
   BrowserWindow,
   desktopCapturer,
   Menu,
+  Tray,
   dialog,
   ipcMain,
+  nativeImage,
   nativeTheme,
   shell,
   systemPreferences,
@@ -25,6 +27,10 @@ const {
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
+
+if (IS_WIN) {
+  app.setAppUserModelId('com.hearthstonehelm.desktop');
+}
 
 function isWindowsAdmin() {
   if (!IS_WIN) return true;
@@ -1313,6 +1319,7 @@ async function createMainWindow() {
     app.quit();
     return;
   }
+  activeProjectRoot = projectRoot;
 
   const savedThemeMode = readSavedThemeMode(projectRoot);
   try {
@@ -1349,6 +1356,7 @@ async function createMainWindow() {
     minHeight: 700,
     title: '炉石星舵 · HearthStoneHelm',
     icon: path.join(__dirname, 'logo.png'),
+    skipTaskbar: false,
     backgroundColor: initialDark ? '#090c12' : '#f4f6fa',
     show: false,
     ...platformChromeOpts,
@@ -1363,16 +1371,25 @@ async function createMainWindow() {
 
   bindMatchOverlay(mainWindow, () => activeBackendInfo?.url);
 
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(String(url || ''))) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
   mainWindow.once('ready-to-show', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (IS_WIN) mainWindow.setSkipTaskbar(false);
       mainWindow.show();
     }
   });
 
-  // On macOS: if user clicks red 'X' while automation is actively running, hide to Dock
-  // so the match isn't interrupted; if idle (or on Cmd+Q), quit cleanly and free :8765!
+  // On macOS / Windows: if user clicks 'X' while automation or training is actively running,
+  // hide to Dock / Windows System Tray so the match isn't interrupted; if idle (or on Quit),
+  // quit cleanly and free the local backend port!
   mainWindow.on('close', (e) => {
-    if (!IS_MAC || isQuitting) return;
+    if ((!IS_MAC && !IS_WIN) || isQuitting) return;
     e.preventDefault();
     (async () => {
       let busy = false;
@@ -1384,7 +1401,18 @@ async function createMainWindow() {
       }
       if (busy && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
+        if (IS_WIN && appTray && !appTray.isDestroyed()) {
+          try {
+            appTray.displayBalloon({
+              title: '炉石星舵 · HearthStoneHelm',
+              content: '任务正在后台继续运行，点击右下角托盘图标可随时恢复主窗口。',
+            });
+          } catch {
+            // ignore balloon errors on older Windows shells
+          }
+        }
       } else {
+        isQuitting = true;
         app.quit();
       }
     })();
@@ -1696,6 +1724,133 @@ ipcMain.on('hs:theme-changed', (_event, isDark) => {
   }
 });
 
+let appTray = null;
+let activeProjectRoot = null;
+
+function showAndFocusMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (IS_WIN) mainWindow.setSkipTaskbar(false);
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
+const GITHUB_REPO_URL = 'https://github.com/xingbofeng/HearthStoneHelm';
+
+function triggerTrayEmergencyStop() {
+  if (!activeBackendInfo?.url) return;
+  try {
+    const u = new URL(`${activeBackendInfo.url}/api/cancel`);
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: u.port,
+        path: u.pathname,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': 2 },
+        timeout: 1500,
+      },
+      (res) => res.resume()
+    );
+    req.on('error', () => {});
+    req.write('{}');
+    req.end();
+  } catch {
+    // ignore
+  }
+}
+
+function navigateToMainTab(tab) {
+  showAndFocusMainWindow();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents
+      .executeJavaScript(
+        `window.dispatchEvent(new CustomEvent('hs-navigate-tab', { detail: ${JSON.stringify(tab)} }));`
+      )
+      .catch(() => {});
+  }
+}
+
+function createWindowsTray() {
+  if (!IS_WIN || appTray) return;
+  try {
+    const iconPath = path.join(__dirname, 'logo.png');
+    const trayImg = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
+    appTray = new Tray(trayImg);
+    appTray.setToolTip('炉石星舵 · HearthStoneHelm');
+    const contextMenu = Menu.buildFromTemplate([
+      {
+        label: '显示主窗口',
+        click: () => showAndFocusMainWindow(),
+      },
+      {
+        label: '隐藏到托盘',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.hide();
+          }
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '急停当前挂机',
+        click: () => triggerTrayEmergencyStop(),
+      },
+      {
+        label: '作战中枢',
+        click: () => navigateToMainTab('cockpit'),
+      },
+      {
+        label: '模型训练中心',
+        click: () => navigateToMainTab('training'),
+      },
+      {
+        label: '关于与交流群',
+        click: () => navigateToMainTab('about'),
+      },
+      { type: 'separator' },
+      {
+        label: '⭐ 给炉石星舵点 Star (GitHub)',
+        click: () => {
+          shell.openExternal(GITHUB_REPO_URL).catch(() => {});
+        },
+      },
+      {
+        label: '打开日志目录',
+        click: () => {
+          const root = activeProjectRoot || path.join(app.getPath('userData'), 'runtime-workspace');
+          const arrDir = resolveArriverDirName(root) || 'hslegend-arriver';
+          const logsDir = path.join(root, arrDir, 'logs');
+          const target = fs.existsSync(logsDir) ? logsDir : root;
+          shell.openPath(target).catch(() => {});
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '退出炉石星舵',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+    appTray.setContextMenu(contextMenu);
+    appTray.on('click', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isVisible() && !mainWindow.isMinimized()) {
+          mainWindow.focus();
+        } else {
+          showAndFocusMainWindow();
+        }
+      }
+    });
+    appTray.on('double-click', () => showAndFocusMainWindow());
+  } catch (err) {
+    console.warn('[HearthStoneHelm] Failed to create Windows tray icon:', err);
+  }
+}
+
 if (maybeElevateWindowsOnStartup()) {
   process.exit(0);
 }
@@ -1705,21 +1860,17 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    showAndFocusMainWindow();
   });
 
   app.whenReady().then(async () => {
     buildAppMenu();
+    createWindowsTray();
     await createMainWindow();
 
     app.on('activate', async () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-        mainWindow.focus();
+        showAndFocusMainWindow();
       } else if (BrowserWindow.getAllWindows().length === 0) {
         await createMainWindow();
       }
@@ -1732,6 +1883,14 @@ if (!gotLock) {
 
   app.on('before-quit', (e) => {
     isQuitting = true;
+    if (appTray && !appTray.isDestroyed()) {
+      try {
+        appTray.destroy();
+      } catch {
+        // ignore
+      }
+      appTray = null;
+    }
     if (shutdownInProgress) return;
     if (backendManaged || backendProc) {
       e.preventDefault();

@@ -401,8 +401,15 @@ DEFAULT_CONFIG = {
 
 
 _BATTLETAG_CHOICE_RE = re.compile(
-    r"DebugPrintEntityChoices\(\)\s*-\s*id=\d+\s+Player=([^\s\r\n]+#\d+)"
+    r"DebugPrintEntityChoices\(\)\s*-\s*id=(\d+)\s+Player=([^\s\r\n]+#\d+)"
 )
+_SEND_CHOICES_ID_RE = re.compile(
+    r"SendChoices\(\)\s*-\s*id=(\d+)\b"
+)
+_GAME_PLAYER_NAME_RE = re.compile(
+    r"DebugPrintGame\(\)\s*-\s*PlayerID=([12]),\s*PlayerName=(.+?)\s*$"
+)
+_BATTLETAG_EXACT_RE = re.compile(r"^[^\s\r\n]+#\d+$")
 
 
 def _detect_default_log_root() -> str:
@@ -436,12 +443,64 @@ def _detect_default_log_root() -> str:
     return str(_cfg_root or "")
 
 
-def _detect_local_battletag(log_root: str) -> str:
-    """Auto-detect the local player's BattleTag from recent Hearthstone Power.log files.
+def _extract_local_battletag_from_power_log(chunk: str) -> str:
+    """Extract the local player's BattleTag from a Power.log text chunk.
 
-    `DebugPrintEntityChoices() - id=N Player=<BattleTag#1234>` is emitted exclusively
-    for the local client's Mulligan / Discover choices, so it never picks an opponent.
+    `DebugPrintEntityChoices()` is emitted for BOTH players (including opponent Mulligan
+    and Discover choices), so we must NEVER blindly pick the last `Player=...` line.
+
+    Instead, we use two client-local signals in priority order:
+    1. `GameState.SendChoices() - id=<N>` (emitted exclusively by the local client) matched
+       back to the same game's `DebugPrintEntityChoices() - id=<N> Player=<BattleTag#1234>`.
+    2. `GameState.DebugPrintGame() - PlayerID=1/2, PlayerName=...` pairs where exactly one
+       player is `UNKNOWN HUMAN PLAYER` and the other is a real BattleTag (Hearthstone
+       reveals the local player's BattleTag at game creation before the opponent's).
     """
+    choices_by_id: dict[str, str] = {}
+    last_sent_tag = ""
+
+    game_players: dict[str, str] = {}
+    last_unique_game_tag = ""
+
+    for line in chunk.splitlines():
+        if "CREATE_GAME" in line:
+            choices_by_id.clear()
+            game_players.clear()
+            continue
+
+        m_choice = _BATTLETAG_CHOICE_RE.search(line)
+        if m_choice:
+            cid, tag = m_choice.group(1), m_choice.group(2).strip()
+            if tag and tag != "UNKNOWN HUMAN PLAYER":
+                choices_by_id[cid] = tag
+            continue
+
+        m_send = _SEND_CHOICES_ID_RE.search(line)
+        if m_send:
+            cid = m_send.group(1)
+            tag = choices_by_id.get(cid, "")
+            if tag:
+                last_sent_tag = tag
+            continue
+
+        m_gp = _GAME_PLAYER_NAME_RE.search(line)
+        if m_gp:
+            pid, pname = m_gp.group(1), m_gp.group(2).strip()
+            if pid == "1" and "1" in game_players:
+                game_players.clear()
+            game_players[pid] = pname
+            if "1" in game_players and "2" in game_players:
+                names = [game_players["1"], game_players["2"]]
+                unknowns = [n for n in names if "UNKNOWN HUMAN PLAYER" in n.upper()]
+                reals = [n for n in names if _BATTLETAG_EXACT_RE.match(n)]
+                if len(unknowns) == 1 and len(reals) == 1:
+                    last_unique_game_tag = reals[0]
+
+    return last_sent_tag or last_unique_game_tag
+
+
+def _detect_local_battletag(log_root: str) -> str:
+    """Auto-detect the local player's BattleTag from recent Hearthstone Power.log files."""
     if not log_root:
         return ""
     root_path = Path(log_root)
@@ -461,15 +520,21 @@ def _detect_local_battletag(log_root: str) -> str:
             continue
         try:
             size = plog.stat().st_size
+            tail_bytes = 4 * 1024 * 1024
+            head_bytes = 2 * 1024 * 1024
             with plog.open("rb") as fh:
-                if size > 1024 * 1024:
-                    fh.seek(size - 1024 * 1024)
+                if size > tail_bytes:
+                    fh.seek(size - tail_bytes)
                 chunk = fh.read().decode("utf-8", errors="ignore")
-            matches = _BATTLETAG_CHOICE_RE.findall(chunk)
-            if matches:
-                tag = matches[-1].strip()
-                if tag and tag != "UNKNOWN HUMAN PLAYER":
+                tag = _extract_local_battletag_from_power_log(chunk)
+                if tag:
                     return tag
+                if size > tail_bytes:
+                    fh.seek(0)
+                    head_chunk = fh.read(head_bytes).decode("utf-8", errors="ignore")
+                    tag = _extract_local_battletag_from_power_log(head_chunk)
+                    if tag:
+                        return tag
         except OSError:
             continue
     return ""
@@ -7201,6 +7266,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_hearthpilot_status())
             elif path == "/api/training/overview":
                 self._json(api_training_overview())
+            elif path == "/api/training/cuda/status":
+                self._json(_get_training_svc().cuda_upgrade_status())
             elif path == "/api/training/status":
                 q = parse_qs(parsed.query)
                 self._json(api_training_status(include_logs=q.get("logs") != ["0"]))
@@ -7430,6 +7497,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(payload, code)
             elif path == "/api/training/stop":
                 self._json(api_training_stop(body))
+            elif path == "/api/training/cuda/install":
+                payload, code = api_training_cuda_install(body)
+                self._json(payload, code)
             elif path == "/api/evaluation/start":
                 payload, code = api_evaluation_start(body)
                 self._json(payload, code)
@@ -7725,6 +7795,12 @@ def _active_inference_model_brief():
 
 def api_training_overview() -> dict:
     return _get_training_svc().full_overview()
+
+
+def api_training_cuda_install(body=None) -> tuple[dict, int]:
+    body = body or {}
+    mirror = str(body.get("mirror") or "tuna")
+    return _get_training_svc().start_cuda_upgrade(mirror=mirror)
 
 
 def api_training_jobs() -> dict:

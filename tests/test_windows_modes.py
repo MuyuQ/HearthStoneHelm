@@ -21,6 +21,15 @@ def test_box_strategy_is_windows_only(monkeypatch, tmp_path):
     assert any(key.startswith("hearthpilot:") for key in config.strategy_choices())
 
 
+def test_windows_defaults_to_box_ocr(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "CONFIG_PATH", tmp_path / "fresh_ui_config.json")
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    monkeypatch.delenv("HS_BOX_DOM", raising=False)
+    assert config.strategy_setting() == "hsbox"
+    assert config.uses_box_ai() is True
+    assert config.box_dom_settings()["enabled"] is False
+
+
 def test_selecting_box_wires_distinct_rois_without_a_pilot_engine(monkeypatch):
     for attr in ("recommendation_config", "recommendation_capture", "mulligan_capture",
                  "recommendation_flow", "auto_mulligan_flow", "recommendation_parser",

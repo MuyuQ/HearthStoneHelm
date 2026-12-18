@@ -102,6 +102,55 @@ MIRROR_SOURCES: dict[str, dict[str, Any]] = {
     },
 }
 
+PYTORCH_CUDA_INDEX_MIRROR = "https://mirrors.nju.edu.cn/pytorch/whl/cu124"
+PYTORCH_CUDA_INDEX_OFFICIAL = "https://download.pytorch.org/whl/cu124"
+
+
+def detect_windows_nvidia_gpu(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
+    """Detect NVIDIA GPU and driver via nvidia-smi on Windows."""
+    if not IS_WIN:
+        return {"available": False, "gpu_name": "", "driver_version": ""}
+
+    search_path = (env or _augmented_env()).get("PATH")
+    sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    candidates = [
+        shutil.which("nvidia-smi", path=search_path),
+        str(sys_root / "System32" / "nvidia-smi.exe"),
+        r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+    ]
+    nvsmi = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not nvsmi:
+        return {"available": False, "gpu_name": "", "driver_version": ""}
+
+    try:
+        kwargs: dict[str, Any] = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [nvsmi, "--query-gpu=name,driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            env=env or _augmented_env(),
+            **kwargs,
+        )
+        if proc.returncode != 0:
+            return {"available": False, "gpu_name": "", "driver_version": ""}
+        for line in (proc.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            parts = [p.strip() for p in line.split(",", 1)]
+            gpu_name = parts[0] if parts else ""
+            driver = parts[1] if len(parts) > 1 else ""
+            if gpu_name:
+                return {"available": True, "gpu_name": gpu_name, "driver_version": driver}
+    except Exception:
+        pass
+    return {"available": False, "gpu_name": "", "driver_version": ""}
+
 
 def mirror_options() -> list[dict[str, str]]:
     return [
@@ -386,7 +435,7 @@ def _check_venv_packages(
     project_root: Path,
     venv_py: Optional[Path],
     env: dict[str, str],
-) -> tuple[bool, bool, str, str]:
+) -> tuple[bool, bool, str, str, dict[str, Any]]:
     """Check BOTH Operation Layer Python packages AND HearthPilot Python packages."""
     if venv_py is None or not venv_py.is_file():
         return (
@@ -394,6 +443,7 @@ def _check_venv_packages(
             False,
             "尚未创建 .venv 虚拟环境（一键下载将同步操作层 Python 3.12 依赖）",
             "尚未安装 HearthPilot 推理依赖（torch / numpy 等）",
+            {"cuda_version": "", "cuda_available": False},
         )
 
     pilot_mods = _parse_pilot_required_imports(project_root)
@@ -412,6 +462,8 @@ def _check_venv_packages(
         "pilot_missing = [m for m in pilot_mods if not _has_mod(m)]\n"
         "op_missing = [m for m in op_mods if not _has_mod(m)]\n"
         "torch_info = ''\n"
+        "torch_cuda_version = ''\n"
+        "torch_cuda_available = False\n"
         "if 'torch' not in pilot_missing:\n"
         "    try:\n"
         "        tv = importlib.metadata.version('torch')\n"
@@ -421,12 +473,20 @@ def _check_venv_packages(
         "        nv = importlib.metadata.version('numpy')\n"
         "    except Exception:\n"
         "        nv = 'installed'\n"
+        "    try:\n"
+        "        import torch\n"
+        "        torch_cuda_version = str(getattr(getattr(torch, 'version', None), 'cuda', None) or '')\n"
+        "        torch_cuda_available = bool(torch.cuda.is_available())\n"
+        "    except Exception:\n"
+        "        pass\n"
         "    torch_info = f'PyTorch {tv} · NumPy {nv}'\n"
         "print(json.dumps({"
         "'py': sys.version.split()[0], "
         "'op_missing': op_missing, "
         "'pilot_missing': pilot_missing, "
-        "'torch_info': torch_info"
+        "'torch_info': torch_info, "
+        "'torch_cuda_version': torch_cuda_version, "
+        "'torch_cuda_available': torch_cuda_available"
         "}))\n"
     )
     try:
@@ -435,7 +495,7 @@ def _check_venv_packages(
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=15,
+            timeout=20,
             env=env,
         )
         if proc.returncode == 0 and (proc.stdout or "").strip():
@@ -444,6 +504,8 @@ def _check_venv_packages(
             pilot_missing = info.get("pilot_missing") or []
             op_ok = len(op_missing) == 0
             pilot_ok = len(pilot_missing) == 0
+            cuda_ver = str(info.get("torch_cuda_version") or "")
+            cuda_avail = bool(info.get("torch_cuda_available"))
             op_detail = (
                 f"Python {info['py']} · 操作层核心包完备 ({venv_py})"
                 if op_ok
@@ -454,11 +516,14 @@ def _check_venv_packages(
                 if pilot_ok
                 else f"HearthPilot 缺少 Python 依赖：{', '.join(pilot_missing)}"
             )
-            return op_ok, pilot_ok, op_detail, pilot_detail
+            return op_ok, pilot_ok, op_detail, pilot_detail, {
+                "cuda_version": cuda_ver,
+                "cuda_available": cuda_avail,
+            }
         err = ((proc.stderr or proc.stdout or "").strip().splitlines() or ["依赖待安装"])[-1]
-        return False, False, f"虚拟环境异常：{err[:100]}", "HearthPilot Python 依赖待安装"
+        return False, False, f"虚拟环境异常：{err[:100]}", "HearthPilot Python 依赖待安装", {"cuda_version": "", "cuda_available": False}
     except Exception as exc:
-        return False, False, f"检测 Python 环境异常：{exc}", "HearthPilot Python 依赖待检测"
+        return False, False, f"检测 Python 环境异常：{exc}", "HearthPilot Python 依赖待检测", {"cuda_version": "", "cuda_available": False}
 
 
 def _compute_sha256(file_path: Path) -> str:
@@ -493,7 +558,15 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
             uv_detail = uv_bin
 
     venv_py = find_venv_python(root)
-    op_py_ok, pilot_py_ok, op_py_detail, pilot_py_detail = _check_venv_packages(root, venv_py, env)
+    op_py_ok, pilot_py_ok, op_py_detail, pilot_py_detail, torch_cuda_meta = _check_venv_packages(root, venv_py, env)
+    gpu_info = detect_windows_nvidia_gpu(env)
+    torch_cuda_version = str(torch_cuda_meta.get("cuda_version") or "")
+    torch_cuda_available = bool(torch_cuda_meta.get("cuda_available"))
+    if pilot_py_ok and IS_WIN and gpu_info["available"]:
+        if torch_cuda_version:
+            pilot_py_detail = f"{pilot_py_detail} · CUDA {torch_cuda_version}"
+        else:
+            pilot_py_detail = f"{pilot_py_detail} · CPU 版（检测到 {gpu_info['gpu_name']}，支持一键升级 CUDA）"
 
     dotnet_bin = find_dotnet_binary(env)
     dotnet_rt_ok, dotnet_sdk_ok, dotnet_detail = _check_dotnet10(dotnet_bin, root, env)
@@ -586,6 +659,9 @@ def probe_environment(project_root: Optional[Path] = None) -> dict[str, Any]:
         "project_root": str(root),
         "default_mirror": "tuna",
         "mirrors": mirror_options(),
+        "nvidia_gpu": gpu_info,
+        "torch_cuda_version": torch_cuda_version,
+        "torch_cuda_available": torch_cuda_available,
         "components": components,
         "summary": (
             "操作层与 HearthPilot 推理层全部运行依赖已就绪，可直接开始挂机"
@@ -850,6 +926,87 @@ def _sync_python_environments(
             )
         if rc_pilot != 0:
             raise RuntimeError(f"安装 HearthPilot/requirements.txt 失败（退出码 {rc_pilot}）。")
+
+    if IS_WIN and include_pilot:
+        install_windows_cuda_torch(
+            uv_bin=uv_bin,
+            project_root=project_root,
+            mirror_cfg=mirror_cfg,
+            env=env,
+            emit=emit,
+        )
+
+
+def install_windows_cuda_torch(
+    *,
+    uv_bin: Optional[str] = None,
+    project_root: Path,
+    mirror_cfg: dict[str, Any],
+    env: dict[str, str],
+    emit: Callable[[str], None],
+) -> bool:
+    """Install CUDA-enabled PyTorch into .venv when a Windows NVIDIA GPU is present."""
+    if not IS_WIN:
+        return False
+
+    gpu_info = detect_windows_nvidia_gpu(env)
+    if not gpu_info["available"]:
+        return False
+
+    venv_py = find_venv_python(project_root)
+    if venv_py is None or not venv_py.is_file():
+        raise RuntimeError("未找到 .venv Python，请先完成基础运行环境初始化。")
+
+    uv_exe = uv_bin or find_uv_binary(env) or ensure_uv(mirror_cfg=mirror_cfg, env=env, emit=emit)
+    _, pilot_ok, _, _, torch_meta = _check_venv_packages(project_root, venv_py, env)
+    if pilot_ok and torch_meta.get("cuda_version") and torch_meta.get("cuda_available"):
+        emit(
+            f"[CUDA] 已检测到 {gpu_info['gpu_name']} 且 PyTorch CUDA {torch_meta['cuda_version']} 已就绪，无需重复安装。"
+        )
+        return True
+
+    driver_note = f"，驱动 {gpu_info['driver_version']}" if gpu_info.get("driver_version") else ""
+    emit(f"[CUDA] 检测到 NVIDIA 显卡（{gpu_info['gpu_name']}{driver_note}），准备安装 CUDA 12.4 版 PyTorch…")
+
+    cuda_indexes = (
+        [PYTORCH_CUDA_INDEX_MIRROR, PYTORCH_CUDA_INDEX_OFFICIAL]
+        if mirror_cfg["key"] != "official"
+        else [PYTORCH_CUDA_INDEX_OFFICIAL]
+    )
+
+    last_rc = 1
+    for idx_url in cuda_indexes:
+        emit(f"[CUDA] 正在从 {idx_url} 拉取并安装 CUDA 版 PyTorch (torch>=2.3)…")
+        last_rc = _stream_command(
+            [
+                uv_exe,
+                "pip",
+                "install",
+                "--python",
+                str(venv_py),
+                "--reinstall-package",
+                "torch",
+                "torch>=2.3",
+                "--index-url",
+                idx_url,
+            ],
+            cwd=project_root,
+            env=env,
+            emit=emit,
+        )
+        if last_rc == 0:
+            break
+        emit(f"[CUDA] 当前源安装失败（退出码 {last_rc}），准备切换下一源重试…")
+
+    if last_rc != 0:
+        raise RuntimeError(f"安装 CUDA 版 PyTorch 失败（退出码 {last_rc}）。")
+
+    _, _, _, _, after_meta = _check_venv_packages(project_root, venv_py, env)
+    if not after_meta.get("cuda_version") or not after_meta.get("cuda_available"):
+        raise RuntimeError("CUDA 版 PyTorch 安装完成但 torch.cuda.is_available() 仍为 False，请检查显卡驱动版本。")
+
+    emit(f"[CUDA] CUDA {after_meta['cuda_version']} 版 PyTorch 安装并验证成功！")
+    return True
 
 
 def _install_dotnet10_if_needed(
@@ -1161,7 +1318,7 @@ def run_bootstrap_install(
     env = _augmented_env()
 
     venv_py = find_venv_python(root)
-    op_ok, pilot_ok, op_detail, pilot_detail = _check_venv_packages(root, venv_py, env)
+    op_ok, pilot_ok, op_detail, pilot_detail, torch_cuda_meta = _check_venv_packages(root, venv_py, env)
     if not op_ok or (include_pilot and not pilot_ok) or force_sync:
         _sync_python_environments(
             uv_bin=uv_bin,
@@ -1173,6 +1330,14 @@ def run_bootstrap_install(
         )
     else:
         log_fn(f"[2/6] 操作层与 HearthPilot Python 环境已就绪：{op_detail} | {pilot_detail}")
+        if IS_WIN and include_pilot and not (torch_cuda_meta.get("cuda_version") and torch_cuda_meta.get("cuda_available")):
+            install_windows_cuda_torch(
+                uv_bin=uv_bin,
+                project_root=root,
+                mirror_cfg=mirror_cfg,
+                env=env,
+                emit=log_fn,
+            )
 
     if not include_pilot:
         _provision_hearthstone_log_config(project_root=root, env=env, emit=log_fn)
@@ -1352,12 +1517,28 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--force-rebuild", action="store_true", help="Force dotnet build Experiment.csproj")
     parser.add_argument("--project-root", default="", help="Explicit project root directory")
     parser.add_argument("--box-only", action="store_true", help="Install only the Windows box runtime")
+    parser.add_argument("--cuda-only", action="store_true", help="Upgrade .venv PyTorch to CUDA 12.4 on NVIDIA Windows PC")
     args = parser.parse_args(argv)
 
     root = Path(args.project_root).resolve() if args.project_root else _default_repo_root()
     if args.probe_json:
         print(json.dumps(probe_environment(root), ensure_ascii=False))
         return 0
+
+    if args.cuda_only:
+        try:
+            env = _augmented_env()
+            mirror_cfg = MIRROR_SOURCES.get(args.mirror, MIRROR_SOURCES["tuna"])
+            ok = install_windows_cuda_torch(
+                project_root=root,
+                mirror_cfg=mirror_cfg,
+                env=env,
+                emit=lambda line: print(line, flush=True),
+            )
+            return 0 if ok else 1
+        except Exception as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+            return 1
 
     try:
         st = run_bootstrap_install(

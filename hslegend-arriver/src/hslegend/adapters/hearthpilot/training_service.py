@@ -76,7 +76,92 @@ def _safe_filename(text: str, fallback: str = "hearthpilot-model") -> str:
     return (cleaned[:60] or fallback)
 
 
-def _detect_hardware_spec() -> dict[str, Any]:
+def _detect_windows_nvidia_gpu() -> dict[str, str]:
+    """Detect NVIDIA GPU name & driver via nvidia-smi on Windows."""
+    if os.name != "nt":
+        return {"gpu_name": "", "driver_version": ""}
+    sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    candidates = [
+        shutil.which("nvidia-smi"),
+        str(sys_root / "System32" / "nvidia-smi.exe"),
+        r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe",
+    ]
+    nvsmi = next((c for c in candidates if c and Path(c).is_file()), None)
+    if not nvsmi:
+        return {"gpu_name": "", "driver_version": ""}
+    try:
+        kwargs: dict[str, Any] = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [nvsmi, "--query-gpu=name,driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            **kwargs,
+        )
+        if proc.returncode == 0:
+            for line in (proc.stdout or "").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split(",", 1)]
+                if parts[0]:
+                    return {
+                        "gpu_name": parts[0],
+                        "driver_version": parts[1] if len(parts) > 1 else "",
+                    }
+    except Exception:
+        pass
+    return {"gpu_name": "", "driver_version": ""}
+
+
+def _probe_torch_in_subprocess(py_exe: str) -> Optional[dict[str, Any]]:
+    """Probe torch version & CUDA availability in a fresh .venv subprocess (avoids stale in-process imports)."""
+    code = (
+        "import json\n"
+        "import torch\n"
+        "cuda_ok = bool(torch.cuda.is_available())\n"
+        "gpu_name = ''\n"
+        "if cuda_ok:\n"
+        "    try:\n"
+        "        gpu_name = str(torch.cuda.get_device_name(0) or 'CUDA GPU')\n"
+        "    except Exception:\n"
+        "        gpu_name = 'CUDA GPU'\n"
+        "print(json.dumps({\n"
+        "    'torch_version': str(getattr(torch, '__version__', '')).split('+')[0],\n"
+        "    'torch_cuda_version': str(getattr(getattr(torch, 'version', None), 'cuda', None) or ''),\n"
+        "    'cuda_ok': cuda_ok,\n"
+        "    'gpu_name': gpu_name,\n"
+        "}))\n"
+    )
+    try:
+        kwargs: dict[str, Any] = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [py_exe, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **kwargs,
+        )
+        if proc.returncode == 0 and (proc.stdout or "").strip():
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+    except Exception:
+        pass
+    return None
+
+
+def _detect_hardware_spec(
+    *,
+    project_root: Optional[Path] = None,
+    force_subprocess_probe: bool = False,
+) -> dict[str, Any]:
     cpu_brand = ""
     ram_gb = 0
     if sys.platform == "darwin":
@@ -115,26 +200,47 @@ def _detect_hardware_spec() -> dict[str, Any]:
 
     torch_ok = False
     torch_version = ""
+    torch_cuda_version = ""
     device = "cpu"
     gpu_name = ""
-    try:
-        import torch
+    if force_subprocess_probe and project_root is not None:
+        sub_py = _find_python_executable(project_root)
+        sub_info = _probe_torch_in_subprocess(sub_py) if sub_py else None
+        if sub_info:
+            torch_ok = True
+            torch_version = str(sub_info.get("torch_version") or "")
+            torch_cuda_version = str(sub_info.get("torch_cuda_version") or "")
+            if sub_info.get("cuda_ok"):
+                device = "cuda"
+                gpu_name = str(sub_info.get("gpu_name") or "CUDA GPU")
 
-        torch_ok = True
-        torch_version = str(getattr(torch, "__version__", "")).split("+")[0]
-        if torch.cuda.is_available():
-            device = "cuda"
-            try:
-                gpu_name = str(torch.cuda.get_device_name(0) or "CUDA GPU")
-            except Exception:
-                gpu_name = "CUDA GPU"
-        elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-            device = "mps"
-            gpu_name = "Apple Metal (MPS)"
-        else:
-            device = "cpu"
-    except Exception:
-        torch_ok = False
+    if not torch_ok:
+        try:
+            import torch
+
+            torch_ok = True
+            torch_version = str(getattr(torch, "__version__", "")).split("+")[0]
+            torch_cuda_version = str(getattr(getattr(torch, "version", None), "cuda", None) or "")
+            if torch.cuda.is_available():
+                device = "cuda"
+                try:
+                    gpu_name = str(torch.cuda.get_device_name(0) or "CUDA GPU")
+                except Exception:
+                    gpu_name = "CUDA GPU"
+            elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+                device = "mps"
+                gpu_name = "Apple Metal (MPS)"
+            else:
+                device = "cpu"
+        except Exception:
+            torch_ok = False
+
+    nvidia_gpu = _detect_windows_nvidia_gpu() if os.name == "nt" else {"gpu_name": "", "driver_version": ""}
+    nvidia_gpu_name = gpu_name if device == "cuda" else nvidia_gpu.get("gpu_name", "")
+    nvidia_driver_version = nvidia_gpu.get("driver_version", "")
+    cuda_upgrade_recommended = bool(
+        os.name == "nt" and torch_ok and device != "cuda" and nvidia_gpu_name
+    )
 
     if device == "mps":
         device_badge = "MPS 已检出"
@@ -153,8 +259,12 @@ def _detect_hardware_spec() -> dict[str, Any]:
         "hardware_label": hw_title,
         "torch_ok": torch_ok,
         "torch_version": torch_version,
+        "torch_cuda_version": torch_cuda_version,
         "device": device,
         "gpu_name": gpu_name,
+        "nvidia_gpu_name": nvidia_gpu_name,
+        "nvidia_driver_version": nvidia_driver_version,
+        "cuda_upgrade_recommended": cuda_upgrade_recommended,
         "device_badge": device_badge,
         "start_button_device": start_button_device,
     }
@@ -232,6 +342,15 @@ class HearthPilotTrainingService:
         self._model_switch_lock = threading.Lock()
         self._job_start_lock = threading.Lock()
         self._hw_cache: Optional[tuple[float, dict[str, Any]]] = None
+
+        # CUDA PyTorch upgrade background task state
+        self._cuda_lock = threading.Lock()
+        self._cuda_running: bool = False
+        self._cuda_ok: bool = False
+        self._cuda_upgraded: bool = False
+        self._cuda_error: Optional[str] = None
+        self._cuda_logs: list[str] = []
+        self._cuda_finished_at: Optional[float] = None
 
         # Active training job runtime state
         self._train_proc: Optional[subprocess.Popen] = None
@@ -463,10 +582,93 @@ class HearthPilotTrainingService:
         with self._lock:
             if self._hw_cache is not None and (now - self._hw_cache[0]) < 15.0:
                 return dict(self._hw_cache[1])
-        spec = _detect_hardware_spec()
+            force_sub = self._cuda_upgraded
+        spec = _detect_hardware_spec(
+            project_root=self._project_root,
+            force_subprocess_probe=force_sub,
+        )
         with self._lock:
             self._hw_cache = (now, dict(spec))
         return spec
+
+    def cuda_upgrade_status(self) -> dict[str, Any]:
+        with self._cuda_lock:
+            return {
+                "ok": True,
+                "running": self._cuda_running,
+                "succeeded": self._cuda_ok,
+                "error": self._cuda_error,
+                "logs": list(self._cuda_logs),
+                "finished_at": self._cuda_finished_at,
+            }
+
+    def start_cuda_upgrade(self, *, mirror: str = "tuna") -> tuple[dict[str, Any], int]:
+        if os.name != "nt":
+            return {"ok": False, "error": "仅 Windows 环境支持安装 CUDA 版 PyTorch"}, 400
+        with self._cuda_lock:
+            if self._cuda_running:
+                return {"ok": False, "error": "CUDA 加速组件正在安装中，请稍候…", "status": self.cuda_upgrade_status()}, 409
+            self._cuda_running = True
+            self._cuda_ok = False
+            self._cuda_error = None
+            self._cuda_logs = []
+            self._cuda_finished_at = None
+
+        boot_path = self._project_root / "scripts" / "env_bootstrap.py"
+        if not boot_path.is_file():
+            with self._cuda_lock:
+                self._cuda_running = False
+                self._cuda_error = f"未找到引导脚本: {boot_path}"
+                self._cuda_finished_at = time.time()
+            return {"ok": False, "error": self._cuda_error}, 500
+
+        def _emit(line: str) -> None:
+            text = str(line or "").rstrip()
+            if not text:
+                return
+            with self._cuda_lock:
+                self._cuda_logs.append(text)
+                if len(self._cuda_logs) > 400:
+                    self._cuda_logs = self._cuda_logs[-300:]
+
+        def _worker() -> None:
+            try:
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location("hs_env_bootstrap_cuda", boot_path)
+                if spec is None or spec.loader is None:
+                    raise RuntimeError("无法加载 env_bootstrap.py")
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                m_key = mirror if mirror in mod.MIRROR_SOURCES else "tuna"
+                mirror_cfg = mod.MIRROR_SOURCES[m_key]
+                ok = mod.install_windows_cuda_torch(
+                    project_root=self._project_root,
+                    mirror_cfg=mirror_cfg,
+                    env=mod._augmented_env(),
+                    emit=_emit,
+                )
+                with self._cuda_lock:
+                    self._cuda_ok = bool(ok)
+                    if ok:
+                        self._cuda_upgraded = True
+                    else:
+                        self._cuda_error = "未检测到可用的 NVIDIA 显卡或 CUDA 安装未完成"
+            except Exception as exc:
+                err_msg = str(exc)
+                _emit(f"[ERROR] {err_msg}")
+                with self._cuda_lock:
+                    self._cuda_ok = False
+                    self._cuda_error = err_msg
+            finally:
+                with self._lock:
+                    self._hw_cache = None
+                with self._cuda_lock:
+                    self._cuda_running = False
+                    self._cuda_finished_at = time.time()
+
+        threading.Thread(target=_worker, name="hs-cuda-upgrade", daemon=True).start()
+        return {"ok": True, "status": self.cuda_upgrade_status()}, 200
 
     def environment_overview(self) -> dict[str, Any]:
         hw = self.hardware_info()

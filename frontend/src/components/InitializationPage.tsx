@@ -324,7 +324,9 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
   };
 
   const components = envStatus?.components || [];
-  const missingDeps = components.filter((c) => !c.ready && !c.optional);
+  const isCompOptional = (c: { key?: string; optional?: boolean }) =>
+    trainingOnly ? c.key === 'uv' && Boolean(c.optional) : Boolean(c.optional);
+  const missingDeps = components.filter((c) => !c.ready && !isCompOptional(c));
 
   if (onboardingMode === 'choose') {
     return (
@@ -913,10 +915,10 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                         <span style={{ fontWeight: 600 }}>{comp.label}</span>
                         <Tag
                           bordered={false}
-                          color={comp.ready ? 'success' : comp.optional ? 'default' : 'warning'}
+                          color={comp.ready ? 'success' : isCompOptional(comp) ? 'default' : 'warning'}
                           style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
                         >
-                          {comp.ready ? '就绪' : comp.optional ? '可选' : '待下载'}
+                          {comp.ready ? '就绪' : isCompOptional(comp) ? '可选' : '待下载'}
                         </Tag>
                       </div>
                       {!comp.ready && comp.detail && (

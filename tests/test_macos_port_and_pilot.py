@@ -1678,6 +1678,8 @@ def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_p
     sess_dir.mkdir(parents=True)
     (sess_dir / "Power.log").write_text(
         "D 18:01:02.1000000 GameState.DebugPrintEntityChoices() - id=1 Player=TestHero#12345 TaskList=1\n"
+        "D 18:01:03.0000000 GameState.SendChoices() - id=1 ChoiceType=MULLIGAN\n"
+        "D 18:01:04.0000000 GameState.DebugPrintEntityChoices() - id=2 Player=Opponent#9999 TaskList=2\n"
         "D 18:01:05.2000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=Opponent#9999 tag=TURN value=2\n",
         encoding="utf-8",
     )

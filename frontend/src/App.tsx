@@ -17,10 +17,13 @@ import {
   CalendarCheck,
   Compass,
   Desktop,
+  GithubLogo,
   HandPointing,
+  Info,
   Moon,
   Prohibit,
   ShieldWarning,
+  Star,
   Sun,
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform, forceStopAutomation } from './api';
@@ -36,11 +39,12 @@ import { ModelTrainingPanel, type TrainingSubTab } from './components/ModelTrain
 import { SurrenderPanel } from './components/SurrenderPanel';
 import { HumanizationPanel } from './components/HumanizationPanel';
 import { ScheduleSystemPanel } from './components/ScheduleSystemPanel';
+import { AboutPanel, GITHUB_REPO_URL } from './components/AboutPanel';
 import { InitializationPage } from './components/InitializationPage';
 
 dayjs.locale('zh-cn');
 
-type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system';
+type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system' | 'about';
 
 const THEME_STORAGE_KEY = 'hs_mac_pilot_theme_mode';
 
@@ -232,6 +236,25 @@ function InnerShell({
     void fetchPilot();
   }, [fetchStatus, fetchPilot]);
 
+  useEffect(() => {
+    const onNavigateTab = (e: Event) => {
+      const target = (e as CustomEvent<string>).detail;
+      if (
+        target === 'cockpit' ||
+        target === 'training' ||
+        target === 'surrender' ||
+        target === 'human' ||
+        target === 'system' ||
+        target === 'about'
+      ) {
+        setShowInitPage(false);
+        setActiveTab(target);
+      }
+    };
+    window.addEventListener('hs-navigate-tab', onNavigateTab);
+    return () => window.removeEventListener('hs-navigate-tab', onNavigateTab);
+  }, []);
+
   const isRunning = Boolean(status?.running || status?.starting);
   const view = useMemo(() => matchView(status, logs), [status, logs]);
   useEffect(() => {
@@ -333,67 +356,8 @@ function InnerShell({
           </div>
         </div>
 
-        {/* Center Navigation Segmented (hidden while on dedicated InitializationPage) */}
-        {!showInitPage ? (
-          <Segmented
-            className="hs-no-drag"
-            value={activeTab}
-            onChange={(v) => setActiveTab(v as NavTab)}
-            options={[
-              {
-                value: 'cockpit',
-                label: (
-                  <Space size={6} style={{ paddingInline: 4 }}>
-                    <Compass size={15} weight={activeTab === 'cockpit' ? 'fill' : 'regular'} />
-                    <span>作战中枢</span>
-                  </Space>
-                ),
-              },
-              {
-                value: 'training',
-                label: (
-                  <Space size={6} style={{ paddingInline: 4 }}>
-                    <Brain size={15} weight={activeTab === 'training' ? 'fill' : 'regular'} />
-                    <span>模型训练</span>
-                    {status?.training_running && (
-                      <span
-                        className="hs-status-dot pulsing"
-                        style={{ backgroundColor: 'var(--hs-accent)' }}
-                      />
-                    )}
-                  </Space>
-                ),
-              },
-              {
-                value: 'surrender',
-                label: (
-                  <Space size={6} style={{ paddingInline: 4 }}>
-                    <ShieldWarning size={15} weight={activeTab === 'surrender' ? 'fill' : 'regular'} />
-                    <span>投降与风控</span>
-                  </Space>
-                ),
-              },
-              {
-                value: 'human',
-                label: (
-                  <Space size={6} style={{ paddingInline: 4 }}>
-                    <HandPointing size={15} weight={activeTab === 'human' ? 'fill' : 'regular'} />
-                    <span>真人化与延时</span>
-                  </Space>
-                ),
-              },
-              {
-                value: 'system',
-                label: (
-                  <Space size={6} style={{ paddingInline: 4 }}>
-                    <CalendarCheck size={15} weight={activeTab === 'system' ? 'fill' : 'regular'} />
-                    <span>定时与系统</span>
-                  </Space>
-                ),
-              },
-            ]}
-          />
-        ) : (
+        {/* Center Pill (only shown during dedicated InitializationPage; primary nav lives in left sidebar) */}
+        {showInitPage && (
           <Tag bordered={false} color="processing" style={{ margin: 0, borderRadius: 999, paddingInline: 12 }}>
             新手引导 · 授权与环境配置
           </Tag>
@@ -451,62 +415,141 @@ function InnerShell({
               急停
             </Button>
           </Tooltip>
+
+          <Tooltip title="觉得好用？前往 GitHub 给炉石星舵点颗 Star 支持一下！">
+            <Button
+              size="small"
+              icon={<GithubLogo size={14} weight="fill" />}
+              onClick={() => window.open(GITHUB_REPO_URL, '_blank', 'noopener,noreferrer')}
+              style={{ fontWeight: 600, borderRadius: 8, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <Star size={13} weight="fill" style={{ color: '#f59e0b' }} />
+              <span>Star</span>
+            </Button>
+          </Tooltip>
         </Space>
       </header>
 
-      {/* Scrollable Main Content Viewport (starts below fixed 56px topbar so Windows scrollbar never overlaps titleBarOverlay close button) */}
-      <div className="hs-main-scroll">
-        <main className="hs-main-container" style={{ width: '100%' }}>
-          {showInitPage ? (
-            <InitializationPage
-              startInTrainingMode={activeTab === 'training'}
-              onComplete={finishSetup}
-            />
-          ) : (
-            <>
-              {activeTab === 'cockpit' && (
-                <RunCockpit
-                  connected={connected}
-                  status={status}
-                  logs={logs}
-                  view={view}
-                  pilotInfo={pilotInfo}
-                  onRefreshStatus={fetchStatus}
-                  onRefreshPilot={fetchPilot}
-                  onClearLocalLogs={clearLogs}
-                  onOpenInitPage={() => setShowInitPage(true)}
-                  onOpenModelManager={() => {
-                    setTrainingSubTab('models');
-                    setActiveTab('training');
-                  }}
-                />
-              )}
-              {activeTab === 'training' && (
-                <ModelTrainingPanel
-                  subTab={trainingSubTab}
-                  onChangeSubTab={setTrainingSubTab}
-                  onOpenInitPage={() => setShowInitPage(true)}
-                  onRefreshStatus={fetchStatus}
-                  onRefreshPilot={fetchPilot}
-                />
-              )}
-              {activeTab === 'surrender' && (
-                <SurrenderPanel status={status} onRefreshStatus={fetchStatus} />
-              )}
-              {activeTab === 'human' && (
-                <HumanizationPanel status={status} onRefreshStatus={fetchStatus} />
-              )}
-              {activeTab === 'system' && (
-                <ScheduleSystemPanel
-                  status={status}
-                  pilotInfo={pilotInfo}
-                  onRefreshStatus={fetchStatus}
-                  onRefreshPilot={fetchPilot}
-                />
-              )}
-            </>
-          )}
-        </main>
+      {/* Body Shell: Left Sidebar Navigation + Scrollable Main Content Viewport */}
+      <div className="hs-body-shell">
+        {!showInitPage && (
+          <aside className="hs-sidebar" aria-label="主导航">
+            <div className="hs-sidebar-section">
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'cockpit' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('cockpit')}
+              >
+                <Compass size={17} weight={activeTab === 'cockpit' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">作战中枢</span>
+              </button>
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'training' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('training')}
+              >
+                <Brain size={17} weight={activeTab === 'training' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">模型训练</span>
+                {status?.training_running && (
+                  <span
+                    className="hs-status-dot pulsing"
+                    style={{ backgroundColor: 'var(--hs-accent)' }}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'surrender' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('surrender')}
+              >
+                <ShieldWarning size={17} weight={activeTab === 'surrender' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">投降与风控</span>
+              </button>
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'human' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('human')}
+              >
+                <HandPointing size={17} weight={activeTab === 'human' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">真人化与延时</span>
+              </button>
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'system' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('system')}
+              >
+                <CalendarCheck size={17} weight={activeTab === 'system' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">定时与系统</span>
+              </button>
+            </div>
+
+            <div className="hs-sidebar-footer">
+              <button
+                type="button"
+                className={`hs-sidebar-item ${activeTab === 'about' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('about')}
+              >
+                <Info size={17} weight={activeTab === 'about' ? 'fill' : 'regular'} />
+                <span className="hs-sidebar-item-label">关于</span>
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <div className="hs-main-scroll">
+          <main className="hs-main-container" style={{ width: '100%' }}>
+            {showInitPage ? (
+              <InitializationPage
+                startInTrainingMode={activeTab === 'training'}
+                onComplete={finishSetup}
+              />
+            ) : (
+              <>
+                {activeTab === 'cockpit' && (
+                  <RunCockpit
+                    connected={connected}
+                    status={status}
+                    logs={logs}
+                    view={view}
+                    pilotInfo={pilotInfo}
+                    onRefreshStatus={fetchStatus}
+                    onRefreshPilot={fetchPilot}
+                    onClearLocalLogs={clearLogs}
+                    onOpenInitPage={() => setShowInitPage(true)}
+                    onOpenModelManager={() => {
+                      setTrainingSubTab('models');
+                      setActiveTab('training');
+                    }}
+                  />
+                )}
+                {activeTab === 'training' && (
+                  <ModelTrainingPanel
+                    subTab={trainingSubTab}
+                    onChangeSubTab={setTrainingSubTab}
+                    onOpenInitPage={() => setShowInitPage(true)}
+                    onRefreshStatus={fetchStatus}
+                    onRefreshPilot={fetchPilot}
+                  />
+                )}
+                {activeTab === 'surrender' && (
+                  <SurrenderPanel status={status} onRefreshStatus={fetchStatus} />
+                )}
+                {activeTab === 'human' && (
+                  <HumanizationPanel status={status} onRefreshStatus={fetchStatus} />
+                )}
+                {activeTab === 'system' && (
+                  <ScheduleSystemPanel
+                    status={status}
+                    pilotInfo={pilotInfo}
+                    onRefreshStatus={fetchStatus}
+                    onRefreshPilot={fetchPilot}
+                  />
+                )}
+                {activeTab === 'about' && <AboutPanel />}
+              </>
+            )}
+          </main>
+        </div>
       </div>
     </div>
   );

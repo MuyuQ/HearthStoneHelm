@@ -106,7 +106,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
   );
   const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot'>(
-    'hearthpilot'
+    isMac ? 'hearthpilot' : 'box_ocr'
   );
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionLoading, setRegionLoading] = useState(false);
@@ -125,7 +125,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     }
     const serverKey = status?.strategy?.key || '';
     if (!isMac && serverKey === 'hsbox') {
-      setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
+      setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
     } else if (serverKey.startsWith('hearthpilot:')) {
       setSelectedDeck(serverKey);
       setDecisionMode('hearthpilot');
@@ -158,7 +158,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         message.error(res.error || '切换策略套牌失败');
       } else {
         if (nextKey === 'hsbox') {
-          setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
+          setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
         } else {
           setDecisionMode('hearthpilot');
           setSelectedDeck(nextKey);

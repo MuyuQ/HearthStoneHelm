@@ -68,6 +68,7 @@ import type {
   ManagedModelItem,
   PairedEvaluationReport,
   TrainingEnvironmentOverview,
+  TrainingCudaUpgradeStatus,
   TrainingJobStatus,
   TrainingJobSummary,
   TrainingLogLine,
@@ -237,6 +238,8 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const [pausingTrain, setPausingTrain] = useState<boolean>(false);
   const [resumingTrain, setResumingTrain] = useState<boolean>(false);
   const [stoppingTrain, setStoppingTrain] = useState<boolean>(false);
+  const [cudaUpgrade, setCudaUpgrade] = useState<TrainingCudaUpgradeStatus | null>(null);
+  const [startingCudaUpgrade, setStartingCudaUpgrade] = useState<boolean>(false);
 
   // Post-training inline rename state
   const [savedRenameText, setSavedRenameText] = useState<string>('');
@@ -765,6 +768,53 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
       setResumingTrain(false);
     }
   };
+
+  const handleInstallCuda = async () => {
+    if (startingCudaUpgrade || cudaUpgrade?.running) return;
+    setStartingCudaUpgrade(true);
+    try {
+      const res = await api.installTrainingCuda('tuna');
+      if (!res.ok) {
+        message.error(res.error || '启动 CUDA 安装失败');
+        if (res.status) setCudaUpgrade(res.status);
+        return;
+      }
+      if (res.status) setCudaUpgrade(res.status);
+      message.info('已开始后台安装 CUDA 12.4 版 PyTorch，请稍候…');
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '请求 CUDA 安装失败');
+    } finally {
+      setStartingCudaUpgrade(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!cudaUpgrade?.running) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await api.getTrainingCudaStatus();
+        if (cancelled) return;
+        setCudaUpgrade(st);
+        if (!st.running) {
+          window.clearInterval(timer);
+          if (st.succeeded) {
+            message.success('CUDA 加速版 PyTorch 安装完成，已切换为 GPU 加速！');
+            await fetchOverview();
+            await onRefreshStatus();
+          } else if (st.error) {
+            message.error(`CUDA 安装失败：${st.error}`);
+          }
+        }
+      } catch {
+        // Ignore transient poll errors while installing.
+      }
+    }, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [cudaUpgrade?.running]);
 
   const handleStopTraining = async () => {
     setStoppingTrain(true);
@@ -1441,47 +1491,108 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
       </div>
 
       {/* Environment Readiness Banner */}
-      {envOverview && (
-        <div className={`hs-env-banner ${envReadyForMode ? 'is-ready' : 'is-missing'}`}>
-          <Space size={10} wrap>
-            {envReadyForMode ? (
-              <CheckCircle size={18} weight="fill" style={{ color: 'var(--hs-emerald)' }} />
-            ) : (
-              <Warning size={18} weight="fill" style={{ color: '#f59e0b' }} />
-            )}
-            <Text strong style={{ fontSize: 13 }}>
-              {envReadyForMode ? '训练环境已就绪' : '训练环境缺少必需组件'}
-            </Text>
-            <Text type="secondary" style={{ fontSize: 12.5 }}>
-              {envReadyForMode
-                ? envOverview.summary
-                : `待安装：${envOverview.missing_labels.join('、')}`}
-            </Text>
-          </Space>
+      {envOverview && (() => {
+        const needsCudaUpgrade = Boolean(envReadyForMode && hw?.cuda_upgrade_recommended);
+        const bannerMissing = !envReadyForMode || needsCudaUpgrade;
+        return (
+          <>
+            <div className={`hs-env-banner ${bannerMissing ? 'is-missing' : 'is-ready'}`}>
+              <Space size={10} wrap>
+                {!bannerMissing ? (
+                  <CheckCircle size={18} weight="fill" style={{ color: 'var(--hs-emerald)' }} />
+                ) : (
+                  <Warning size={18} weight="fill" style={{ color: '#f59e0b' }} />
+                )}
+                <Text strong style={{ fontSize: 13 }}>
+                  {!envReadyForMode
+                    ? '训练环境缺少必需组件'
+                    : needsCudaUpgrade
+                      ? `检测到 NVIDIA 显卡（${hw?.nvidia_gpu_name || 'NVIDIA GPU'}），当前为 CPU 版 PyTorch`
+                      : '训练环境已就绪'}
+                </Text>
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {!envReadyForMode
+                    ? `待安装：${envOverview.missing_labels.join('、')}`
+                    : needsCudaUpgrade
+                      ? '升级至 CUDA 版 PyTorch 后可大幅提升本地自对弈训练速度'
+                      : envOverview.summary}
+                </Text>
+              </Space>
 
-          {!envReadyForMode ? (
-            <Button
-              type="primary"
-              size="small"
-              icon={<Lightning size={14} weight="fill" />}
-              onClick={onOpenInitPage}
-              style={{ borderRadius: 8, fontWeight: 600 }}
-            >
-              一键准备
-            </Button>
-          ) : (
-            <Button
-              type="text"
-              size="small"
-              icon={<ArrowsClockwise size={13} />}
-              loading={loadingOverview}
-              onClick={() => void fetchOverview()}
-            >
-              刷新状态
-            </Button>
-          )}
-        </div>
-      )}
+              {!envReadyForMode ? (
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<Lightning size={14} weight="fill" />}
+                  onClick={onOpenInitPage}
+                  style={{ borderRadius: 8, fontWeight: 600 }}
+                >
+                  一键准备
+                </Button>
+              ) : needsCudaUpgrade ? (
+                <Space size={8}>
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<Lightning size={14} weight="fill" />}
+                    loading={startingCudaUpgrade || Boolean(cudaUpgrade?.running)}
+                    onClick={() => void handleInstallCuda()}
+                    style={{ borderRadius: 8, fontWeight: 600 }}
+                  >
+                    {cudaUpgrade?.running ? '正在安装 CUDA 加速…' : '一键安装 CUDA 加速'}
+                  </Button>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<ArrowsClockwise size={13} />}
+                    loading={loadingOverview}
+                    onClick={() => void fetchOverview()}
+                  >
+                    刷新状态
+                  </Button>
+                </Space>
+              ) : (
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<ArrowsClockwise size={13} />}
+                  loading={loadingOverview}
+                  onClick={() => void fetchOverview()}
+                >
+                  刷新状态
+                </Button>
+              )}
+            </div>
+
+            {cudaUpgrade && (cudaUpgrade.running || cudaUpgrade.logs.length > 0 || cudaUpgrade.error) && (needsCudaUpgrade || cudaUpgrade.running) && (
+              <div
+                style={{
+                  marginTop: 8,
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  background: '#0f172a',
+                  color: '#e2e8f0',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  maxHeight: 180,
+                  overflowY: 'auto',
+                }}
+              >
+                {cudaUpgrade.logs.length > 0 ? (
+                  cudaUpgrade.logs.slice(-40).map((line, idx) => (
+                    <div key={idx} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                      {line}
+                    </div>
+                  ))
+                ) : (
+                  <div>正在准备安装 CUDA 版 PyTorch…</div>
+                )}
+              </div>
+            )}
+          </>
+        );
+      })()}
 
       {/* ==================== SUB-TAB 1: 训练 ==================== */}
       {subTab === 'train' && trainView === 'list' && (
