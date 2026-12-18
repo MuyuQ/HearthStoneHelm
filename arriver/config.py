@@ -130,7 +130,12 @@ HEARTHSTONE_LOG_ROOT = _resolve_log_root()
 # ---------------------------------------------------------------- Web 控制台
 # Web 控制台监听地址/端口。改端口后需用新端口访问（并同步浏览器收藏夹）。
 HOST = _env("HS_HOST", "127.0.0.1")
-BASE_PORT = int(_env("HS_PORT", "8765"))
+try:
+    BASE_PORT = int(_env("HS_PORT", "8765"))
+except ValueError:
+    raise ValueError("HS_PORT 必须是 0～65535 之间的整数") from None
+if not 0 <= BASE_PORT <= 65535:
+    raise ValueError("HS_PORT 必须是 0～65535 之间的整数")
 # 内存里保留的实时日志条数（Web 界面上滚动的日志缓冲区大小）。
 # 越大能回看越多，但占用内存越多。经环境变量 HS_LOG_BUFFER_SIZE 覆盖。
 LOG_BUFFER_SIZE = int(_env("HS_LOG_BUFFER_SIZE", "1500"))
