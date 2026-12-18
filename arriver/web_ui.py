@@ -7821,7 +7821,7 @@ def _install_console_ctrl_handler() -> bool:
         return False
 
 
-def _write_port_file(port: int) -> None:
+def _write_port_file(port: int) -> bool:
     """把实际监听端口写给 CLI / agent（原子替换，读到的永远是一份完整 JSON）。
 
     端口会因为占用而顺延或由系统分配，所以消费方不该硬编码 8765。
@@ -7842,9 +7842,10 @@ def _write_port_file(port: int) -> None:
         tmp = PORT_FILE.with_name(PORT_FILE.name + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf8")
         os.replace(tmp, PORT_FILE)
+        return True
     except Exception as exc:
-        # 写不了不影响控制台本身，只是 CLI 要退化成扫端口。
-        print(f"[WARN] [port] 端口文件写入失败（CLI 将扫描端口）：{type(exc).__name__}: {exc}")
+        print(f"[port] 端口文件写入失败：{PORT_FILE}：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
 
 
 def _clear_port_file() -> None:
@@ -7988,9 +7989,17 @@ def main():
     if server is None:
         print("无法绑定本地端口，系统自动分配端口也失败了。")
         sys.exit(1)
-    threading.Thread(target=server.serve_forever, name="hs-web", daemon=True).start()
+    os_assigned = port == 0
     port = server.server_port
-    _write_port_file(port)
+    if not _write_port_file(port):
+        if os_assigned:
+            server.server_close()
+            print(f"[ERROR] [port] 无法记录系统分配的端口 {port}，后台启动失败。", file=sys.stderr)
+            sys.exit(1)
+        print("[WARN] [port] CLI 将扫描候选端口。", file=sys.stderr)
+    threading.Thread(target=server.serve_forever, name="hs-web", daemon=True).start()
+    suffix = "（系统自动分配）" if os_assigned else ""
+    _log("SYS", f"Web 控制台已启动，监听地址：http://{HOST}:{port}{suffix}")
 
     # 耗时/跨权限操作延后到端口绑定之后再后台执行，确保网页立即可访问。
     def _deferred_startup_work():
