@@ -10,8 +10,10 @@ import {
   Typography,
 } from 'antd';
 import {
+  ArrowLeft,
   ArrowRight,
   ArrowsClockwise,
+  Brain,
   CheckCircle,
   CloudArrowDown,
   CursorClick,
@@ -20,6 +22,8 @@ import {
   Package,
   RocketLaunch,
   ShieldCheck,
+  Sparkle,
+  Sword,
   Warning,
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform } from '../api';
@@ -28,7 +32,8 @@ import type { EnvStatusResponse, MacPermissionsState } from '../types';
 const { Text, Title } = Typography;
 
 interface InitializationPageProps {
-  onComplete: () => void;
+  onComplete: (trainingOnly: boolean) => void;
+  startInTrainingMode?: boolean;
 }
 
 const DEFAULT_MIRRORS = [
@@ -49,12 +54,20 @@ const DEFAULT_MIRRORS = [
   },
 ];
 
+type OnboardingMode = 'choose' | 'player' | 'training';
+
 export const InitializationPage: React.FC<InitializationPageProps> = ({
   onComplete,
+  startInTrainingMode = false,
 }) => {
   const { message } = AntdApp.useApp();
   const isMac = detectHostPlatform() === 'darwin';
   const isWindows = detectHostPlatform() === 'win32';
+  const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(
+    startInTrainingMode ? 'training' : 'choose'
+  );
+  const trainingOnly = onboardingMode === 'training';
+  const requiresPermissions = isMac && onboardingMode === 'player';
 
   const [envStatus, setEnvStatus] = useState<EnvStatusResponse | null>(null);
   const [perms, setPerms] = useState<MacPermissionsState>({
@@ -76,6 +89,28 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
   const probingRef = useRef<boolean>(false);
   const usingElectronIpcRef = useRef<boolean>(false);
 
+  const finishSetup = useCallback(
+    async (useIpc: boolean, asTraining = trainingOnly) => {
+      setEnteringCockpit(true);
+      try {
+        if (useIpc && window.hsDesktop?.enterCockpit) {
+          const res = await window.hsDesktop.enterCockpit(asTraining ? 'training' : undefined);
+          if (!res.ok) {
+            autoCompletedRef.current = false;
+            return;
+          }
+        }
+        onComplete(asTraining);
+      } catch (err) {
+        autoCompletedRef.current = false;
+        message.error(err instanceof Error ? err.message : '进入炉石星舵失败');
+      } finally {
+        setEnteringCockpit(false);
+      }
+    },
+    [message, onComplete, trainingOnly]
+  );
+
   const probeAll = useCallback(async () => {
     if (probingRef.current) return null;
     probingRef.current = true;
@@ -85,10 +120,8 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
         accessibility: !isMac,
         screen: !isMac,
       };
-      let nextUsingIpc = usingElectronIpcRef.current;
-
       // In Electron on macOS, always query Electron main process TCC status as source of truth
-      if (isMac && window.hsDesktop?.checkMacPermissions) {
+      if (isMac && onboardingMode !== 'training' && window.hsDesktop?.checkMacPermissions) {
         try {
           const p = await window.hsDesktop.checkMacPermissions();
           nextPerms = {
@@ -103,7 +136,6 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
       try {
         const res = await api.getEnvStatus();
         nextEnv = res;
-        nextUsingIpc = false;
         usingElectronIpcRef.current = false;
         setUsingElectronIpc(false);
         if (isMac && !window.hsDesktop?.checkMacPermissions && res.permissions) {
@@ -116,7 +148,6 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
         if (window.hsDesktop?.probeEnv) {
           const ipcRes = await window.hsDesktop.probeEnv();
           nextEnv = ipcRes;
-          nextUsingIpc = true;
           usingElectronIpcRef.current = true;
           setUsingElectronIpc(true);
         }
@@ -125,33 +156,11 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
       if (nextEnv) setEnvStatus(nextEnv);
       setPerms(nextPerms);
 
-      const permsReady = !isMac || (nextPerms.accessibility && nextPerms.screen);
-      const depsReady = Boolean(nextEnv?.ready);
-      if (!permsReady || !depsReady) {
-        hadUnreadyOnceRef.current = true;
-      } else if (hadUnreadyOnceRef.current && !autoCompletedRef.current) {
-        autoCompletedRef.current = true;
-        message.success('运行环境已就绪，正在进入炉石星舵主界面…');
-        setTimeout(() => {
-          void (async () => {
-            setEnteringCockpit(true);
-            try {
-              if (nextUsingIpc && window.hsDesktop?.enterCockpit) {
-                await window.hsDesktop.enterCockpit();
-              }
-            } finally {
-              setEnteringCockpit(false);
-              onComplete();
-            }
-          })();
-        }, 700);
-      }
-
       return { env: nextEnv, perms: nextPerms };
     } finally {
       probingRef.current = false;
     }
-  }, [isMac, message, onComplete]);
+  }, [isMac, onboardingMode]);
 
   useEffect(() => {
     void probeAll();
@@ -175,15 +184,31 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
   }, [logs.length]);
 
   const isDepInstalling = Boolean(installingDeps || envStatus?.installer?.running);
-  const permsReady = !isMac || (perms.accessibility && perms.screen);
-  const depsReady = Boolean(envStatus?.ready);
-  const allReady = permsReady && depsReady;
+  const permsReady = !requiresPermissions || (perms.accessibility && perms.screen);
+  const opPythonReady = Boolean(
+    envStatus?.ready ||
+      envStatus?.pilot_ready ||
+      envStatus?.components?.some((c) => c.key === 'op_python' && c.ready)
+  );
+  const depsReady = Boolean(trainingOnly ? envStatus?.pilot_ready ?? envStatus?.ready : envStatus?.ready);
+  const allReady = onboardingMode !== 'choose' && permsReady && depsReady;
+  useEffect(() => {
+    if (onboardingMode === 'choose') return;
+    if (!allReady) {
+      if (envStatus) hadUnreadyOnceRef.current = true;
+      return;
+    }
+    if ((!trainingOnly && !hadUnreadyOnceRef.current) || autoCompletedRef.current) return;
+    autoCompletedRef.current = true;
+    message.success(trainingOnly ? '训练环境已就绪，正在进入模型训练…' : '运行环境已就绪，正在进入炉石星舵主界面…');
+    void finishSetup(usingElectronIpc, trainingOnly);
+  }, [allReady, envStatus, finishSetup, message, onboardingMode, trainingOnly, usingElectronIpc]);
   const mirrorList = envStatus?.mirrors?.length ? envStatus.mirrors : DEFAULT_MIRRORS;
   const depError = ipcError || envStatus?.installer?.last_error || null;
 
-  // Poll only while waiting on macOS TCC toggles or streaming HTTP installer progress.
-  // Never spawn overlapping probe subprocesses when Windows is idle or Electron IPC install is running.
-  const shouldPoll = (isMac && !permsReady) || (isDepInstalling && !usingElectronIpc);
+  // Poll only while actively on Player/Training setup waiting on macOS TCC toggles or installer progress.
+  const shouldPoll =
+    onboardingMode !== 'choose' && (!permsReady || (isDepInstalling && !usingElectronIpc));
   useEffect(() => {
     if (!shouldPoll) return;
     const timer = window.setInterval(() => {
@@ -192,7 +217,26 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
     return () => window.clearInterval(timer);
   }, [shouldPoll, probeAll]);
 
-  const currentStep = !permsReady ? 0 : !depsReady ? 1 : 2;
+  const currentStep = (!permsReady ? 0 : !depsReady ? 1 : 2) - Number(trainingOnly);
+
+  const handleSelectTrainingRole = async () => {
+    let latestEnv = envStatus;
+    if (!latestEnv) {
+      const probed = await probeAll();
+      latestEnv = probed?.env || null;
+    }
+    const canEnterTrainingDirectly = Boolean(
+      latestEnv?.pilot_ready ||
+        latestEnv?.ready ||
+        latestEnv?.components?.some((c) => c.key === 'op_python' && c.ready)
+    );
+    if (canEnterTrainingDirectly) {
+      autoCompletedRef.current = true;
+      await finishSetup(usingElectronIpcRef.current, true);
+      return;
+    }
+    setOnboardingMode('training');
+  };
 
   const handleOpenPermission = async (kind: 'accessibility' | 'screen') => {
     if (kind === 'screen') setRequestedScreenOnce(true);
@@ -279,21 +323,146 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
     }
   };
 
-  const handleEnterNow = async () => {
-    if (!allReady) return;
-    setEnteringCockpit(true);
-    try {
-      if (usingElectronIpc && window.hsDesktop?.enterCockpit) {
-        await window.hsDesktop.enterCockpit();
-      }
-      onComplete();
-    } finally {
-      setEnteringCockpit(false);
-    }
-  };
-
   const components = envStatus?.components || [];
   const missingDeps = components.filter((c) => !c.ready && !c.optional);
+
+  if (onboardingMode === 'choose') {
+    return (
+      <div style={{ maxWidth: 920, margin: '28px auto 40px' }}>
+        <div className="hs-bezel">
+          <div className="hs-bezel-inner" style={{ padding: '32px 32px 34px' }}>
+            <div style={{ textAlign: 'center', marginBottom: 28 }}>
+              <div className="hs-eyebrow" style={{ justifyContent: 'center' }}>
+                <RocketLaunch size={14} weight="bold" />
+                <span>欢迎使用炉石星舵 · 请选择使用方式</span>
+              </div>
+              <Title level={3} style={{ margin: '10px 0 8px', letterSpacing: '-0.02em' }}>
+                今天你想用炉石星舵做什么？
+              </Title>
+              <Text type="secondary" style={{ fontSize: 13.5 }}>
+                不同使用场景所需权限与环境不同，选择后将直接进入对应流程
+              </Text>
+            </div>
+
+            <div className="hs-role-picker-grid">
+              {/* Option 1: Hearthstone Player */}
+              <div
+                className="hs-role-card is-player"
+                role="button"
+                tabIndex={0}
+                onClick={() => setOnboardingMode('player')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setOnboardingMode('player');
+                  }
+                }}
+              >
+                <div className="hs-role-card-top">
+                  <div className="hs-role-icon is-player">
+                    <Sword size={24} weight="duotone" />
+                  </div>
+                  <Tag bordered={false} color="processing" style={{ margin: 0, fontWeight: 600 }}>
+                    选项 1 · 游戏玩家
+                  </Tag>
+                </div>
+
+                <Title level={4} style={{ margin: '14px 0 8px', fontSize: 17 }}>
+                  我是玩家，想直接开始《炉石传说》游戏
+                </Title>
+                <Text type="secondary" style={{ fontSize: 13, lineHeight: 1.65 }}>
+                  支持只读 AI 实时出牌提示浮窗与全自动天梯挂机。进入后将引导完成
+                  {isMac ? '系统权限授权（辅助功能、屏幕录制）与' : ''}游戏运行环境配置。
+                </Text>
+
+                <div className="hs-role-feature-list">
+                  <span>• {isMac ? '需开启 macOS 辅助功能与录屏权限' : '支持 HearthPilot 推理与炉石盒子模式'}</span>
+                  <span>• 自动识别手牌场面、实时推荐整回合最优路线</span>
+                  <span>• 内置真人化轨迹与定时停机守护</span>
+                </div>
+
+                <Button
+                  type="primary"
+                  size="large"
+                  block
+                  icon={<ArrowRight size={16} weight="bold" />}
+                  iconPosition="end"
+                  style={{ marginTop: 'auto', borderRadius: 11, fontWeight: 700, height: 44 }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setOnboardingMode('player');
+                  }}
+                >
+                  进入玩家初始化引导
+                </Button>
+              </div>
+
+              {/* Option 2: Model Training Enthusiast */}
+              <div
+                className="hs-role-card is-trainer"
+                role="button"
+                tabIndex={0}
+                onClick={() => void handleSelectTrainingRole()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void handleSelectTrainingRole();
+                  }
+                }}
+              >
+                <div className="hs-role-card-top">
+                  <div className="hs-role-icon is-trainer">
+                    <Brain size={24} weight="duotone" />
+                  </div>
+                  <Tag bordered={false} color="success" style={{ margin: 0, fontWeight: 600 }}>
+                    选项 2 · 模型训练
+                  </Tag>
+                </div>
+
+                <Title level={4} style={{ margin: '14px 0 8px', fontSize: 17 }}>
+                  我是炉石 AI 模型训练爱好者，直接开始模型训练
+                </Title>
+                <Text type="secondary" style={{ fontSize: 13, lineHeight: 1.65 }}>
+                  无需开启炉石游戏窗口权限与键鼠控制环境，免去前置游戏初始化步骤，直接进入本地自博弈模型训练与配对评测工作台。
+                </Text>
+
+                <div className="hs-role-feature-list">
+                  <span>• 跳过辅助功能与屏幕录制权限授权</span>
+                  <span>• 导入任意卡组码本地 GPU/MPS 离线自博弈微调</span>
+                  <span>• 支持断点暂停恢复、同种子配对评测与收敛曲线</span>
+                </div>
+
+                <Button
+                  size="large"
+                  block
+                  loading={enteringCockpit}
+                  icon={<Sparkle size={16} weight="fill" />}
+                  style={{
+                    marginTop: 'auto',
+                    borderRadius: 11,
+                    fontWeight: 700,
+                    height: 44,
+                    borderColor: 'var(--hs-emerald)',
+                    color: 'var(--hs-emerald)',
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSelectTrainingRole();
+                  }}
+                >
+                  {envStatus?.pilot_ready
+                    ? '环境已就绪 · 直接开始模型训练'
+                    : opPythonReady
+                      ? '跳过游戏权限 · 直接进入模型训练'
+                      : '仅配置训练环境并开始训练'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ maxWidth: 940, margin: '12px auto 36px' }}>
@@ -313,13 +482,15 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
             <div>
               <div className="hs-eyebrow">
                 <RocketLaunch size={14} weight="bold" />
-                <span>新手引导 · 首次使用初始化</span>
+                <span>{trainingOnly ? '模型训练环境准备' : '新手引导 · 玩家模式初始化'}</span>
               </div>
               <Title level={4} style={{ margin: '6px 0 4px' }}>
-                欢迎使用炉石星舵（HearthStoneHelm）
+                {trainingOnly ? '准备 HearthPilot 本地模型训练环境' : '欢迎使用炉石星舵（HearthStoneHelm）'}
               </Title>
               <Text type="secondary" style={{ fontSize: 13 }}>
-                {isWindows ? (
+                {trainingOnly ? (
+                  '无需授予游戏键鼠或录屏权限，完成训练依赖安装后将自动进入模型训练工作台。'
+                ) : isWindows ? (
                   <>
                     选择镜像源并安装所需运行环境（<strong>仅用炉石盒子</strong>可跳过 HearthPilot 推理依赖），就绪后即可进入主界面。
                   </>
@@ -331,13 +502,22 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
               </Text>
             </div>
 
-            <Button
-              icon={<ArrowsClockwise size={15} />}
-              loading={refreshing}
-              onClick={() => void handleManualRefresh()}
-            >
-              重新检测状态
-            </Button>
+            <Space size={8} wrap>
+              <Button
+                icon={<ArrowLeft size={14} />}
+                disabled={isDepInstalling || enteringCockpit}
+                onClick={() => setOnboardingMode('choose')}
+              >
+                重新选择身份
+              </Button>
+              <Button
+                icon={<ArrowsClockwise size={15} />}
+                loading={refreshing}
+                onClick={() => void handleManualRefresh()}
+              >
+                重新检测状态
+              </Button>
+            </Space>
           </div>
 
           {/* 3-Step Onboarding Progress */}
@@ -354,13 +534,13 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
               size="small"
               current={currentStep}
               items={[
-                {
+                ...(!trainingOnly ? [{
                   title: isMac ? '授予系统权限' : '系统权限检查',
                   description: permsReady ? '已授权通过' : '辅助功能与屏幕录制',
-                  status: permsReady ? 'finish' : 'process',
-                },
+                  status: permsReady ? 'finish' as const : 'process' as const,
+                }] : []),
                 {
-                  title: '下载运行与推理依赖',
+                  title: trainingOnly ? '安装训练依赖' : '下载运行与推理依赖',
                   description: depsReady
                     ? '全部组件就绪'
                     : isDepInstalling
@@ -371,8 +551,8 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   status: depsReady ? 'finish' : permsReady ? 'process' : 'wait',
                 },
                 {
-                  title: '进入炉石星舵主界面',
-                  description: allReady ? '准备就绪' : '前两步完成后进入',
+                  title: trainingOnly ? '进入模型训练' : '进入炉石星舵主界面',
+                  description: allReady ? '准备就绪' : '环境就绪后进入',
                   status: allReady ? 'finish' : 'wait',
                 },
               ]}
@@ -381,7 +561,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             {/* STEP 1: macOS System Permissions */}
-            {isMac && (
+            {requiresPermissions && (
               <div
                 style={{
                   padding: '18px 20px',
@@ -632,7 +812,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                   <div>
                     <Space size={8} align="center">
                       <Text strong style={{ fontSize: 15 }}>
-                        第 2 步 · 下载并配置运行与推理依赖
+                        {trainingOnly ? '下载并配置 HearthPilot 训练依赖' : '第 2 步 · 下载并配置运行与推理依赖'}
                       </Text>
                       <Tag
                         bordered={false}
@@ -679,7 +859,7 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                         label: m.label,
                       }))}
                     />
-                    {isWindows && !depsReady && (
+                    {isWindows && !trainingOnly && !depsReady && (
                       <Button disabled={isDepInstalling} onClick={() => void handleInstallDeps(true)}>
                         仅安装盒子模式
                       </Button>
@@ -811,14 +991,16 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
                 <>
                   <CheckCircle size={16} weight="fill" style={{ color: '#10b981' }} />
                   <Text style={{ fontSize: 13, color: '#10b981', fontWeight: 600 }}>
-                    授权与依赖已全部完成，正在进入炉石星舵主界面！
+                    {trainingOnly ? '训练环境已就绪' : '授权与依赖已全部完成，正在进入炉石星舵主界面！'}
                   </Text>
                 </>
               ) : (
                 <>
                   <Warning size={16} weight="fill" style={{ color: '#f59e0b' }} />
                   <Text type="secondary" style={{ fontSize: 12.5 }}>
-                    {!permsReady
+                    {trainingOnly
+                      ? '安装完成后将自动进入训练页。'
+                      : !permsReady
                       ? '第 1 步：请先开启上方两项 macOS 系统权限。'
                       : isWindows
                         ? '第 2 步：点击「仅安装盒子模式」或「安装 HearthPilot 环境」，就绪后自动进入主界面。'
@@ -828,17 +1010,29 @@ export const InitializationPage: React.FC<InitializationPageProps> = ({
               )}
             </div>
 
-            <Button
-              type="primary"
-              size="large"
-              disabled={!allReady}
-              loading={enteringCockpit}
-              icon={<ArrowRight size={17} weight="bold" />}
-              onClick={() => void handleEnterNow()}
-              style={{ borderRadius: 11, fontWeight: 700, paddingInline: 24 }}
-            >
-              进入炉石星舵主界面
-            </Button>
+            <Space size={10} wrap>
+              {trainingOnly && opPythonReady && !depsReady && (
+                <Button
+                  size="large"
+                  loading={enteringCockpit}
+                  onClick={() => void finishSetup(usingElectronIpc, true)}
+                  style={{ borderRadius: 11, fontWeight: 600 }}
+                >
+                  先进入模型训练页
+                </Button>
+              )}
+              <Button
+                type="primary"
+                size="large"
+                disabled={!allReady}
+                loading={enteringCockpit}
+                icon={<ArrowRight size={17} weight="bold" />}
+                onClick={() => void finishSetup(usingElectronIpc, trainingOnly)}
+                style={{ borderRadius: 11, fontWeight: 700, paddingInline: 24 }}
+              >
+                {trainingOnly ? '进入模型训练' : '进入炉石星舵主界面'}
+              </Button>
+            </Space>
           </div>
         </div>
       </div>

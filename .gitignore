@@ -15,9 +15,13 @@ logs/
 arriver/log/
 arriver/logs/
 arriver/ui_config.json
+arriver/cumulative_stats.json
 arriver/ui_log_last.txt
 ui_config.json
+cumulative_stats.json
 ui_log_last.txt
+data/hearthpilot_training/
+frontend/tsconfig.tsbuildinfo
 
 # Build & release outputs
 dist/

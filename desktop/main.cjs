@@ -15,6 +15,13 @@ const os = require('os');
 const http = require('http');
 const { spawn, execFileSync } = require('child_process');
 const { bindMatchOverlay } = require('./match-overlay.cjs');
+const {
+  isWindowsStorePythonAlias,
+  findWindowsUv,
+  findRealWindowsPython,
+  buildWindowsEnvProbeFallback,
+  buildWindowsBootstrapPsArgs,
+} = require('./windows-bootstrap.cjs');
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
@@ -260,6 +267,9 @@ function ensureSeededRuntimeWorkspace(seedDir) {
         'arriver/src/box_api/launcher.py',
         'arriver/web_runtime/resident.py',
         'arriver/src/hslegend/adapters/hearthpilot/planner.py',
+        'arriver/src/hslegend/adapters/hearthpilot/deck_utils.py',
+        'arriver/src/hslegend/adapters/hearthpilot/training_worker.py',
+        'arriver/src/hslegend/adapters/hearthpilot/training_service.py',
       ]
         .map((rel) => {
           const p = path.join(seedDir, rel);
@@ -303,6 +313,7 @@ function ensureSeededRuntimeWorkspace(seedDir) {
       'logs',
       'log',
       'ui_config.json',
+      'cumulative_stats.json',
       'ui_log_last.txt',
       'data',
       'bin',
@@ -553,6 +564,9 @@ function buildBackendEnv() {
           : 'C:\\Program Files\\dotnet',
         path.join(home, '.local', 'bin'),
         path.join(home, '.cargo', 'bin'),
+        process.env.LOCALAPPDATA
+          ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links')
+          : null,
       ].filter(Boolean)
     : [
         path.join(home, '.dotnet'),
@@ -598,6 +612,7 @@ function buildBackendEnv() {
 function resolvePythonCommand(projectRoot) {
   const webUiRel = resolveWebUiScriptRel(projectRoot);
   if (IS_WIN) {
+    const env = buildBackendEnv();
     const winCandidates = [
       path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
       path.join(projectRoot, 'runtime', 'python', 'python.exe'),
@@ -608,14 +623,13 @@ function resolvePythonCommand(projectRoot) {
         return { cmd: pyExe, args: [webUiRel, '--no-browser'] };
       }
     }
-    const winUvCandidates = [
-      path.join(os.homedir(), '.local', 'bin', 'uv.exe'),
-      path.join(os.homedir(), '.cargo', 'bin', 'uv.exe'),
-    ];
-    for (const uvExe of winUvCandidates) {
-      if (fs.existsSync(uvExe)) {
-        return { cmd: uvExe, args: ['run', 'python', webUiRel, '--no-browser'] };
-      }
+    const uvExe = findWindowsUv({ homeDir: os.homedir(), env });
+    if (uvExe) {
+      return { cmd: uvExe, args: ['run', 'python', webUiRel, '--no-browser'] };
+    }
+    const realPy = findRealWindowsPython({ projectRoot, env });
+    if (realPy) {
+      return { cmd: realPy, args: [webUiRel, '--no-browser'] };
     }
     return { cmd: 'python', args: [webUiRel, '--no-browser'] };
   }
@@ -684,20 +698,28 @@ function probeRuntimeEnvNode(projectRoot) {
   if (envProbeInFlight) return envProbeInFlight;
   envProbeInFlight = new Promise((resolve) => {
     const env = buildBackendEnv();
-    const pyCandidates = IS_WIN
-      ? [
-          path.join(projectRoot, '.venv', 'Scripts', 'python.exe'),
-          process.env.LOCALAPPDATA &&
-            path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe'),
-          'python',
-        ].filter(Boolean)
-      : [
-          path.join(projectRoot, '.venv', 'bin', 'python3'),
-          '/opt/homebrew/bin/python3',
-          '/usr/bin/python3',
-          'python3',
-        ];
-    let pyCmd = pyCandidates.find((c) => !c.includes(path.sep) || fs.existsSync(c)) || 'python3';
+    let pyCmd = null;
+    if (IS_WIN) {
+      pyCmd = findRealWindowsPython({ projectRoot, env });
+      if (!pyCmd) {
+        const fallback = buildWindowsEnvProbeFallback({
+          projectRoot,
+          homeDir: os.homedir(),
+          env,
+        });
+        lastEnvProbeResult = fallback;
+        resolve(fallback);
+        return;
+      }
+    } else {
+      const pyCandidates = [
+        path.join(projectRoot, '.venv', 'bin', 'python3'),
+        '/opt/homebrew/bin/python3',
+        '/usr/bin/python3',
+        'python3',
+      ];
+      pyCmd = pyCandidates.find((c) => !c.includes(path.sep) || fs.existsSync(c)) || 'python3';
+    }
     const bootRel = resolveBootstrapScriptRel(projectRoot);
     const child = spawn(pyCmd, [bootRel, '--probe-json'], {
       cwd: projectRoot,
@@ -777,33 +799,37 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
     if (IS_WIN && boxOnly) scriptArgs.push('--box-only');
 
     const home = os.homedir();
-    const uvCandidate = findExecutableInCandidates(
-      IS_WIN
-        ? [path.join(home, '.local', 'bin', 'uv.exe'), path.join(home, '.cargo', 'bin', 'uv.exe')]
-        : [
-            path.join(home, '.local', 'bin', 'uv'),
-            path.join(home, '.cargo', 'bin', 'uv'),
-            '/opt/homebrew/bin/uv',
-            '/usr/local/bin/uv',
-          ]
-    );
+    const uvCandidate = IS_WIN
+      ? findWindowsUv({ homeDir: home, env })
+      : findExecutableInCandidates([
+          path.join(home, '.local', 'bin', 'uv'),
+          path.join(home, '.cargo', 'bin', 'uv'),
+          '/opt/homebrew/bin/uv',
+          '/usr/local/bin/uv',
+        ]);
     const venvPy = findExecutableInCandidates(
       IS_WIN
         ? [path.join(projectRoot, '.venv', 'Scripts', 'python.exe')]
         : [path.join(projectRoot, '.venv', 'bin', 'python3')]
     );
-    const sysPy = findExecutableInCandidates(
-      IS_WIN
-        ? [process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312', 'python.exe')]
-        : ['/opt/homebrew/bin/python3', '/usr/local/bin/python3', '/usr/bin/python3']
-    );
+    const sysPy = IS_WIN
+      ? findRealWindowsPython({ projectRoot: '', env })
+      : findExecutableInCandidates([
+          '/opt/homebrew/bin/python3',
+          '/usr/local/bin/python3',
+          '/usr/bin/python3',
+        ]);
 
     let cmd;
     let args;
     if (venvPy) {
       cmd = venvPy;
       args = scriptArgs;
-    } else if (sysPy) {
+    } else if (IS_WIN && uvCandidate) {
+      // On Windows without .venv yet, prefer uv directly so we stay on managed Python 3.12
+      cmd = 'powershell';
+      args = buildWindowsBootstrapPsArgs({ scriptArgs, mirror: safeMirror });
+    } else if (sysPy && !isWindowsStorePythonAlias(sysPy)) {
       cmd = sysPy;
       args = scriptArgs;
     } else if (uvCandidate) {
@@ -811,23 +837,7 @@ function runEnvInstallNode(projectRoot, mirror, emitLine, boxOnly = false) {
       args = ['run', '--no-project', '--python', '3.12', 'python', ...scriptArgs];
     } else if (IS_WIN) {
       cmd = 'powershell';
-      const joinedArgs = scriptArgs.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(' ');
-      args = [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-Command',
-        `$uv = Get-Command uv -ErrorAction SilentlyContinue; ` +
-          `if ($uv) { & $uv.Source run --no-project --python 3.12 python ${joinedArgs}; exit $LASTEXITCODE } ` +
-          `$py = Get-Command py -ErrorAction SilentlyContinue; ` +
-          `if ($py) { & $py.Source -3.12 ${joinedArgs}; if ($LASTEXITCODE -eq 0) { exit 0 } } ` +
-          `$py3 = Get-Command python -ErrorAction SilentlyContinue; ` +
-          `if ($py3) { & $py3.Source ${joinedArgs}; exit $LASTEXITCODE } ` +
-          `irm https://astral.sh/uv/install.ps1 | iex; ` +
-          `$uvBin = Join-Path $env:USERPROFILE '.local\\bin\\uv.exe'; ` +
-          `if (Test-Path $uvBin) { & $uvBin run --no-project --python 3.12 python ${joinedArgs}; exit $LASTEXITCODE } ` +
-          `Write-Error '未能自动准备 uv 或 Python 3.12，请检查网络后重试。'; exit 1`,
-      ];
+      args = buildWindowsBootstrapPsArgs({ scriptArgs, mirror: safeMirror });
     } else {
       cmd = '/bin/sh';
       args = [
@@ -1319,7 +1329,9 @@ async function createMainWindow() {
       let busy = false;
       if (activeBackendInfo?.url) {
         const st = await httpGetJson(`${activeBackendInfo.url}/api/status`, 450);
-        busy = Boolean(st && (st.running || st.advising || st.phase === 'waiting'));
+        busy = Boolean(
+          st && (st.running || st.advising || st.phase === 'waiting' || st.training_running)
+        );
       }
       if (busy && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.hide();
@@ -1359,8 +1371,17 @@ async function createMainWindow() {
   };
 
   const initialPerms = checkMacPermissionsSync();
-  const needsMacPerms = IS_MAC && (!initialPerms.accessibility || !initialPerms.screen);
+  const needsMacPerms =
+    IS_MAC &&
+    process.env.HEARTHSTONEHELM_SKIP_PERM_GATE !== '1' &&
+    (!initialPerms.accessibility || !initialPerms.screen);
   const missingCoreDeps = fastCheckMissingCoreFiles(projectRoot);
+
+  // If core runtime dependencies (.venv / Experiment.dll / .pt) are already installed,
+  // pre-warm the local HTTP backend (:8765) in the background even if macOS TCC guide is shown.
+  if (!missingCoreDeps && needsMacPerms) {
+    ensureBackendRunning(projectRoot).catch(() => {});
+  }
 
   // First-run onboarding gate:
   // If macOS permissions (Accessibility / Screen Recording) OR core dependencies (.venv /
@@ -1583,7 +1604,7 @@ ipcMain.handle('hs:force-stop-backend', async () => {
   return forceResetPromise;
 });
 
-ipcMain.handle('hs:enter-cockpit', async () => {
+ipcMain.handle('hs:enter-cockpit', async (_event, destination) => {
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
   const root = activeBackendInfo?.projectRoot || (await resolveProjectRoot(false));
   if (!root) return { ok: false };
@@ -1591,7 +1612,7 @@ ipcMain.handle('hs:enter-cockpit', async () => {
   try {
     const info = await ensureBackendRunning(root);
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(info.url);
+      await mainWindow.loadURL(destination === 'training' ? `${info.url}/#training=1` : info.url);
     }
     return { ok: true };
   } catch (err) {

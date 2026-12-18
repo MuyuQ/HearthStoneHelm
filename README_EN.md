@@ -35,6 +35,7 @@
 
 In HearthPilot mode, **HearthStoneHelm** parses Hearthstone's official `Power.log` and `Decks.log` directly, runs lookahead simulations in `.NET 10 FasterStone` paired with a `PyTorch` Policy-Value Transformer (natively accelerated via Apple Silicon `Metal MPS` on macOS, or CPU/CUDA on Windows), and drives OS-native input primitives through a clean `DecisionEnginePort` contract. In Windows Box modes, it preserves full upstream Box capabilities—one-click launch, live ROI validation & calibration, 1920×1080 alignment, and automatic disconnect/hang watchdog recovery:
 
+- **Built-in Local Model Training Center (Self-Play / Offline Training · Paired Evaluation · Model Manager)**: Train custom neural weights for your own *Hearthstone* decks directly inside the desktop app—no CLI required! Auto-detects hardware acceleration (Apple Silicon `Metal MPS` / `CUDA` / `CPU`), plans rounds & games from a time budget, supports pasting custom Hearthstone deckstrings (with 30-card visual art preview & hero-skin normalization), online ExIt self-play & offline rollout training, checkpoint pause/resume (preserving weights, AdamW optimizer state & opponent pool), mirrored same-seed paired evaluation with learning curves, and one-click promotion to live inference or `.zip` run backup/restore.
 - **Cross-Platform Floating HUD (Autonomous Pilot & Read-Only AI Hint)**: Run full hands-free autonomous play via **Start Pilot**, or toggle **AI Hint** for a non-intrusive read-only overlay. Docks cleanly outside the top-left board edge in HearthPilot mode, and automatically docks top-right in Windows Box modes so it never overlaps Box's left-side panel.
 - **Modern Desktop Experience & First-Run Auto Environment Wizard**: Built with **Electron + React 18 + Ant Design 5**, featuring persistent light / dark / system theme switching (`Ctrl + Shift + L`), automatic `:8765` backend lifecycle management, and a dedicated step-by-step Initialization Page for dependencies & OS permissions supporting **Tsinghua TUNA**, **USTC**, and **Official** mirrors.
 - **52 Built-in Standard Ladder Deck Models**: Ships with 52 trained Standard deck profiles for Patch `37.2.2` (including one-click deckstring copy), automatic alternate hero-skin deckstring normalization, live multi-step turn route visualization, and real-time win-probability telemetry.
@@ -158,7 +159,24 @@ pnpm --dir desktop run dist:mac
 
 ---
 
-### 3. Automatic `:8765` Backend Lifecycle Management
+### 3. Local Model Training & Paired Evaluation (Model Training Center)
+
+HearthStoneHelm includes a full built-in **Model Training** workbench (and the first-run onboarding wizard also offers a dedicated **Model Training** entry that skips game-window permissions and mouse/keyboard setup):
+
+- **Training Jobs List & New Training Workspace**:
+  - Sticky top sub-navigation integrates **Training**, **Evaluation**, and **Models** alongside live hardware acceleration telemetry (Apple Silicon `MPS` / `CUDA` / `CPU`).
+  - Supports both **Online Self-Play (ExIt / Gumbel search)** and **Offline Rollout Training** (reusing existing `.jsonl` trajectories), with automatic round/game scheduling from your time budget or full manual tuning.
+  - Pick from 52 built-in Standard decks or **paste any custom Hearthstone deckstring** (live validation, hero-skin normalization, and visual 30-card preview); configure opponents across all 52 built-in decks, targeted built-in matchups, or pasted custom opponent lists.
+  - Full training jobs list with status, key parameters, loss metrics, and evaluation delta badges; features **bounded streaming logs**, **breakpoint pause & resume** (preserving AdamW optimizer momentum and opponent pool), **per-round accelerator cache cleanup & milestone checkpoint pruning** (cutting 100-round disk usage by ~85%+), and one-click **Reuse Parameters**.
+- **Evaluation Jobs List & Learning Curves**:
+  - Manage all historical paired evaluations in a dedicated jobs list, launch new evaluations, or open any saved full report.
+  - Uses strictly held-out seeds with **mirrored first/second-player seat swaps** (from 40-game quick benchmarks up to 500-game deep verification), reporting win-rate delta (`pp`), McNemar `p`-value, seat splits, paired win/loss flips, per-opponent breakdowns, and multi-round learning curves.
+- **Model Management & One-Click Live Deployment**:
+  - Browse official, locally trained, and imported checkpoints; rename, reveal on disk, export `.pt` weights, export/restore complete `.zip` run archives, promote any checkpoint to live inference with one click, or revert to the official checkpoint anytime.
+
+---
+
+### 4. Automatic `:8765` Backend Lifecycle Management
 
 The Electron client manages the local `:8765` Python server and its `.NET 10` / `PyTorch` child inference process tree end-to-end:
 
@@ -171,7 +189,7 @@ The Electron client manages the local `:8765` Python server and its `.NET 10` / 
 
 ---
 
-### 4. Upgrading Upstream Models & Engine
+### 5. Upgrading Upstream Models & Engine
 
 `./hearthpilot/` preserves the clean upstream layout so models and simulator updates drop in without repackaging Electron:
 

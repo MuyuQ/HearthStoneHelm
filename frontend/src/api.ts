@@ -1,18 +1,31 @@
 import type {
   AutoSurrenderConfig,
   ConcedeConfig,
+  DecodedDeckDetail,
+  DeckValidationResponse,
   DelaysConfig,
   EnvStatusResponse,
+  EvaluationJobStatus,
+  EvaluationJobSummary,
   HearthPilotEndpointInfo,
   HumanLikeConfig,
   LogEntry,
+  LogPage,
   MacPermissionsState,
+  ManagedModelItem,
+  PairedEvaluationReport,
   RankStopConfig,
   RegionsPreviewResponse,
   ResidentConfig,
   SelfCheckResult,
   StatusSnapshot,
   ThemeMode,
+  TrainingJobStatus,
+  TrainingJobSummary,
+  TrainingLogLine,
+  TrainingLearningCurve,
+  TrainingOverviewResponse,
+  TrainingPlanRecommendation,
 } from './types';
 import type { OverlayData } from './matchView';
 
@@ -36,7 +49,7 @@ declare global {
         status?: EnvStatusResponse;
         error?: string | null;
       }>;
-      enterCockpit?: () => Promise<{ ok: boolean }>;
+      enterCockpit?: (destination?: 'training') => Promise<{ ok: boolean }>;
       openEnvWizard?: () => Promise<{ ok: boolean }>;
       checkMacPermissions?: () => Promise<MacPermissionsState>;
       requestMacPermission?: (kind: 'accessibility' | 'screen' | 'all') => Promise<{
@@ -86,7 +99,7 @@ async function requestJson<T>(path: string, init?: RequestInit, timeoutMs = 1200
   try {
     const res = await fetch(`${base}${path}`, {
       ...init,
-      signal: init?.signal || controller.signal,
+      signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal,
       headers: {
         'Content-Type': 'application/json',
         ...(init?.headers || {}),
@@ -205,8 +218,25 @@ export interface ApiResult {
 export const api = {
   getStatus: () => requestJson<StatusSnapshot>('/api/status', undefined, 3500),
 
-  getLogs: (seq = 0) =>
-    requestJson<{ seq?: number; next_seq?: number; lines?: LogEntry[] }>(`/api/logs?seq=${seq}`),
+  resetCumulativeStats: () =>
+    requestJson<{
+      ok: boolean;
+      stats?: {
+        total_games: number;
+        total_wins: number;
+        total_concede_count: number;
+        total_win_rate: number;
+      };
+      error?: string;
+    }>('/api/stats/reset', {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  getLogs: (seq: number, streamId: string, signal: AbortSignal) =>
+    requestJson<LogPage<LogEntry>>(
+      `/api/logs?batch=1&seq=${seq}&stream_id=${encodeURIComponent(streamId)}`, { signal }, 2500
+    ),
 
   getSelfCheck: (force = false) =>
     force
@@ -417,4 +447,276 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ theme_mode: themeMode }),
     }),
+
+  // ---------------- HearthPilot 模型训练 / 效果评测 / 模型管理 ----------------
+  getTrainingOverview: () =>
+    requestJson<TrainingOverviewResponse>('/api/training/overview', undefined, 15000),
+
+  getTrainingLearningCurve: (modelId: string) =>
+    requestJson<{ ok: boolean; curve?: TrainingLearningCurve; error?: string }>(
+      `/api/training/learning-curve?id=${encodeURIComponent(modelId)}`
+    ),
+
+  getTrainingStatus: (signal?: AbortSignal) =>
+    requestJson<{
+      ok: boolean;
+      training: TrainingJobStatus;
+      models: ManagedModelItem[];
+      active_inference_model: ManagedModelItem | null;
+    }>('/api/training/status?logs=0', { signal }, 6000),
+
+  getTrainingLogs: (seq: number, streamId: string, signal: AbortSignal) =>
+    requestJson<LogPage<TrainingLogLine>>(
+      `/api/training/logs?seq=${seq}&stream_id=${encodeURIComponent(streamId)}`, { signal }, 2500
+    ),
+
+  getTrainingJobs: (signal?: AbortSignal) =>
+    requestJson<{ ok: boolean; jobs: TrainingJobSummary[] }>('/api/training/jobs', { signal }, 8000),
+
+  getTrainingJobLogs: (runId: string, limit = 300) =>
+    requestJson<{ ok: boolean; run_id: string; lines: TrainingLogLine[]; error?: string }>(
+      `/api/training/job-logs?run_id=${encodeURIComponent(runId)}&limit=${limit}`,
+      undefined,
+      8000
+    ),
+
+  recommendTrainingPlan: (params: {
+    budget_minutes: number;
+    mode: 'online' | 'offline';
+    manual: boolean;
+    games_per_round: number;
+    rounds: number;
+    opponent_count: number;
+  }) =>
+    requestJson<{ ok: boolean; plan: TrainingPlanRecommendation }>('/api/training/plan', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+
+  validateTrainingDecks: (code: string, name = '', allowMultiple = false) =>
+    requestJson<DeckValidationResponse>(
+      '/api/training/deck/validate',
+      {
+        method: 'POST',
+        body: JSON.stringify({ code, name, allow_multiple: allowMultiple }),
+      },
+      30000
+    ),
+
+  previewDeck: (params: { name?: string; code?: string }) =>
+    requestJson<{ ok: boolean; deck?: DecodedDeckDetail; error?: string }>(
+      '/api/training/deck/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(params),
+      }
+    ),
+
+  startTraining: (payload: {
+    mode: 'online' | 'offline';
+    start_model_id: string;
+    budget_minutes: number;
+    manual: boolean;
+    games_per_round: number;
+    rounds: number;
+    rollout_dir?: string;
+    deck_source: 'builtin' | 'custom';
+    builtin_target: string;
+    custom_deck_code: string;
+    custom_deck_name?: string;
+    opponent_mode: 'auto' | 'builtin' | 'paste';
+    opponent_builtin_names: string[];
+    opponent_paste_codes: string;
+    model_name?: string;
+  }) =>
+    requestJson<{ ok: boolean; training?: TrainingJobStatus; error?: string }>(
+      '/api/training/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      25000
+    ),
+
+  pauseTraining: () =>
+    requestJson<{ ok: boolean; training: TrainingJobStatus }>(
+      '/api/training/pause',
+      {
+        method: 'POST',
+        body: '{}',
+      },
+      20000
+    ),
+
+  resumeTraining: (payload?: { run_id?: string; model_id?: string; extra_minutes?: number }) =>
+    requestJson<{ ok: boolean; training?: TrainingJobStatus; error?: string }>(
+      '/api/training/resume',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      },
+      25000
+    ),
+
+  stopTraining: () =>
+    requestJson<{ ok: boolean; training: TrainingJobStatus }>(
+      '/api/training/stop',
+      {
+        method: 'POST',
+        body: '{}',
+      },
+      10000
+    ),
+
+  getEvaluationStatus: (signal?: AbortSignal) =>
+    requestJson<{ ok: boolean; evaluation: EvaluationJobStatus; models: ManagedModelItem[] }>(
+      '/api/evaluation/status',
+      { signal },
+      6000
+    ),
+
+  getEvaluationJobs: (signal?: AbortSignal) =>
+    requestJson<{ ok: boolean; jobs: EvaluationJobSummary[] }>('/api/evaluation/jobs', { signal }, 8000),
+
+  getEvaluationReport: (evalId: string) =>
+    requestJson<{ ok: boolean; eval_id?: string; report?: PairedEvaluationReport; error?: string }>(
+      `/api/evaluation/report?id=${encodeURIComponent(evalId)}`,
+      undefined,
+      8000
+    ),
+
+  startEvaluation: (payload: {
+    before_model_id: string;
+    after_model_id: string;
+    scope: 'run' | 'pool';
+    games_per_model: number;
+  }) =>
+    requestJson<{ ok: boolean; evaluation?: EvaluationJobStatus; error?: string }>(
+      '/api/evaluation/start',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      20000
+    ),
+
+  startCurveBatch: (payload: { model_id: string; rounds?: number[] }) =>
+    requestJson<{ ok: boolean; evaluation?: EvaluationJobStatus; error?: string }>(
+      '/api/evaluation/curve_batch',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      20000
+    ),
+
+  stopEvaluation: () =>
+    requestJson<{ ok: boolean; evaluation: EvaluationJobStatus }>(
+      '/api/evaluation/stop',
+      {
+        method: 'POST',
+        body: '{}',
+      },
+      10000
+    ),
+
+  listModels: () =>
+    requestJson<{
+      ok: boolean;
+      models: ManagedModelItem[];
+      active_inference_model: ManagedModelItem | null;
+    }>('/api/models'),
+
+  renameModel: (modelId: string, name: string) =>
+    requestJson<{
+      ok: boolean;
+      model?: ManagedModelItem;
+      models?: ManagedModelItem[];
+      error?: string;
+    }>('/api/models/rename', {
+      method: 'POST',
+      body: JSON.stringify({ model_id: modelId, name }),
+    }),
+
+  deleteModel: (modelId: string) =>
+    requestJson<{
+      ok: boolean;
+      models?: ManagedModelItem[];
+      training?: TrainingJobStatus;
+      warning?: string;
+      error?: string;
+    }>(`/api/models?id=${encodeURIComponent(modelId)}`, { method: 'DELETE' }, 30000),
+
+  activateModel: (modelId: string) =>
+    requestJson<{
+      ok: boolean;
+      active_model?: ManagedModelItem;
+      models?: ManagedModelItem[];
+      error?: string;
+    }>('/api/models/activate', {
+      method: 'POST',
+      body: JSON.stringify({ model_id: modelId }),
+    }),
+
+  revertToOfficialModel: () =>
+    requestJson<{
+      ok: boolean;
+      active_model?: ManagedModelItem;
+      models?: ManagedModelItem[];
+      error?: string;
+    }>('/api/models/revert_official', {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  revealModelInFinder: (modelId: string) =>
+    requestJson<ApiResult>('/api/models/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ model_id: modelId }),
+    }),
+
+  importModelFile: async (
+    file: File,
+    customName = ''
+  ): Promise<{
+    ok: boolean;
+    kind?: 'weight' | 'backup';
+    model?: ManagedModelItem;
+    models?: ManagedModelItem[];
+    message?: string;
+    error?: string;
+  }> => {
+    const base = baseUrl();
+    const qs = new URLSearchParams({
+      filename: file.name,
+      ...(customName.trim() ? { name: customName.trim() } : {}),
+    });
+    const buf = await file.arrayBuffer();
+    const res = await fetch(`${base}/api/models/import?${qs.toString()}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: buf,
+    });
+    const text = await res.text();
+    try {
+      return (text ? JSON.parse(text) : {}) as {
+        ok: boolean;
+        kind?: 'weight' | 'backup';
+        model?: ManagedModelItem;
+        models?: ManagedModelItem[];
+        message?: string;
+        error?: string;
+      };
+    } catch {
+      return { ok: false, error: `导入响应解析失败 (${res.status})` };
+    }
+  },
+
+  modelExportUrl: (modelId: string): string =>
+    `${baseUrl()}/api/models/export?id=${encodeURIComponent(modelId)}`,
+
+  modelBackupUrl: (modelId: string): string =>
+    `${baseUrl()}/api/models/backup?id=${encodeURIComponent(modelId)}`,
 };

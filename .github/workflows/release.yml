@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (e.g. v1.2.5)"
+        description: "Release tag to build & publish (e.g. v1.3.0)"
         required: true
         type: string
-        default: "v1.2.5"
+        default: "v1.3.0"
       prerelease:
         description: "Mark this GitHub Release as a pre-release"
         required: false

@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld('hsDesktop', isOverlay ? {
   },
   probeEnv: () => ipcRenderer.invoke('hs:env-probe'),
   installEnv: (mirror, boxOnly) => ipcRenderer.invoke('hs:env-install', String(mirror || 'tuna'), boxOnly === true),
-  enterCockpit: () => ipcRenderer.invoke('hs:enter-cockpit'),
+  enterCockpit: (destination) => ipcRenderer.invoke('hs:enter-cockpit', destination),
   openEnvWizard: () => ipcRenderer.invoke('hs:open-env-wizard'),
   checkMacPermissions: () => ipcRenderer.invoke('hs:check-mac-permissions'),
   requestMacPermission: (kind) => ipcRenderer.invoke('hs:request-mac-permission', String(kind || 'all')),

@@ -21,6 +21,7 @@ import {
   CheckCircle,
   Copy,
   Crosshair,
+  Cube,
   Eye,
   FlagBanner,
   Flame,
@@ -45,6 +46,7 @@ import {
   type HearthPilotEndpointInfo,
   type LiveServiceItem,
   type LogEntry,
+  type ManagedModelItem,
   type RegionsPreviewResponse,
   type StatusSnapshot,
 } from '../types';
@@ -61,6 +63,7 @@ interface RunCockpitProps {
   onRefreshPilot?: () => Promise<void>;
   onClearLocalLogs: () => void;
   onOpenInitPage?: () => void;
+  onOpenModelManager?: () => void;
 }
 
 function formatDuration(sec: number): string {
@@ -77,8 +80,10 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   view,
   pilotInfo,
   onRefreshStatus,
+  onRefreshPilot,
   onClearLocalLogs,
   onOpenInitPage,
+  onOpenModelManager,
 }) => {
   const { message } = AntdApp.useApp();
   const [classFilter, setClassFilter] = useState<string>('ALL');
@@ -106,6 +111,11 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionLoading, setRegionLoading] = useState(false);
   const [regionPreview, setRegionPreview] = useState<RegionsPreviewResponse | null>(null);
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [modelListLoading, setModelListLoading] = useState(false);
+  const [availableModels, setAvailableModels] = useState<ManagedModelItem[]>([]);
+  const [pickedModelId, setPickedModelId] = useState<string>('');
+  const [switchingModelBusy, setSwitchingModelBusy] = useState<'apply' | 'revert' | null>(null);
   const boxSelected = supportsBox && (decisionMode === 'box_ocr' || decisionMode === 'box_dom');
   const startStrategy = boxSelected ? 'hsbox' : selectedDeck;
 
@@ -327,6 +337,66 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     }
   };
 
+  const openSwitchModelModal = async () => {
+    setModelModalOpen(true);
+    setModelListLoading(true);
+    try {
+      const res = await api.listModels();
+      if (res.ok) {
+        setAvailableModels(res.models || []);
+        const activeId =
+          res.active_inference_model?.id ||
+          status?.active_inference_model?.id ||
+          res.models?.[0]?.id ||
+          '';
+        setPickedModelId(activeId);
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '加载模型列表失败');
+    } finally {
+      setModelListLoading(false);
+    }
+  };
+
+  const handleApplyPickedModel = async () => {
+    if (!pickedModelId) return;
+    setSwitchingModelBusy('apply');
+    try {
+      const res = await api.activateModel(pickedModelId);
+      if (!res.ok) {
+        message.error(res.error || '切换推理模型失败');
+        return;
+      }
+      message.success(`已切换当前推理模型为「${res.active_model?.display_name || ''}」`);
+      setModelModalOpen(false);
+      await onRefreshStatus();
+      await onRefreshPilot?.();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '切换模型异常');
+    } finally {
+      setSwitchingModelBusy(null);
+    }
+  };
+
+  const handleRevertOfficialFromModal = async () => {
+    setSwitchingModelBusy('revert');
+    try {
+      const res = await api.revertToOfficialModel();
+      if (!res.ok) {
+        message.error(res.error || '切回官方权重失败');
+        return;
+      }
+      message.success(`已切回官方推荐权重：${res.active_model?.display_name || ''}`);
+      setModelModalOpen(false);
+      await onRefreshStatus();
+      await onRefreshPilot?.();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '切回官方权重异常');
+    } finally {
+      setSwitchingModelBusy(null);
+    }
+  };
+
   const toggleAdvisor = async () => {
     if (!advising && (!selectedDeck || !selectedDeck.startsWith('hearthpilot:'))) {
       message.warning('请先从列表中选择一套训练卡组');
@@ -464,11 +534,12 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     });
   }, [logs, logCategory, logSearch]);
 
+  const lastFilteredLog = filteredLogs[filteredLogs.length - 1];
   useEffect(() => {
     if (autoScroll && terminalRef.current) {
       terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
     }
-  }, [filteredLogs.length, autoScroll]);
+  }, [lastFilteredLog, filteredLogs.length, autoScroll]);
 
   const handleCopyLogs = async () => {
     const content = filteredLogs
@@ -721,6 +792,40 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
               </div>
             ) : (
             <fieldset disabled={advising} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+              <div className="hs-inference-bar">
+                <Space size={8} wrap>
+                  <Cube size={15} weight="duotone" style={{ color: 'var(--hs-accent)' }} />
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    当前推理模型
+                  </Text>
+                  <Text strong style={{ fontSize: 13 }}>
+                    {status?.active_inference_model?.display_name ||
+                      pilotInfo?.config?.checkpoint ||
+                      '官方 HearthPilot R12a'}
+                  </Text>
+                  <Tag
+                    bordered={false}
+                    color={
+                      status?.active_inference_model?.source === 'official' ||
+                      !status?.active_inference_model
+                        ? 'processing'
+                        : 'success'
+                    }
+                    style={{ margin: 0, fontSize: 11 }}
+                  >
+                    {status?.active_inference_model?.source_label || '官方模型'}
+                  </Tag>
+                </Space>
+                <Button
+                  size="small"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void openSwitchModelModal()}
+                  style={{ borderRadius: 8, fontWeight: 600, fontSize: 12 }}
+                >
+                  切换模型
+                </Button>
+              </div>
+
               <div
                 style={{
                   display: 'flex',
@@ -1093,22 +1198,66 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
             <Trophy size={20} weight="duotone" />
           </div>
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div className="hs-eyebrow">对局战绩与胜率</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <div className="hs-eyebrow">累计战绩与胜率</div>
+              {(status?.total_games ?? 0) > 0 && (
+                <Popconfirm
+                  title="清零累计战绩？"
+                  description="将重置跨停机累计的胜场、总场数与胜率，不影响历史日志。"
+                  okText="清零"
+                  cancelText="取消"
+                  onConfirm={async () => {
+                    try {
+                      const res = await api.resetCumulativeStats();
+                      if (res.ok) {
+                        message.success('累计战绩已清零');
+                        await onRefreshStatus();
+                      } else {
+                        message.error(res.error || '清零失败');
+                      }
+                    } catch (err) {
+                      message.error(err instanceof Error ? err.message : '清零请求失败');
+                    }
+                  }}
+                >
+                  <Button
+                    type="text"
+                    size="small"
+                    style={{
+                      padding: '0 4px',
+                      height: 20,
+                      fontSize: 11.5,
+                      color: 'var(--hs-text-muted)',
+                    }}
+                  >
+                    清零
+                  </Button>
+                </Popconfirm>
+              )}
+            </div>
             <div className="hs-metric-value">
-              {status?.wins ?? 0} 胜 / {status?.games ?? 0} 场
+              {status?.total_wins ?? status?.wins ?? 0} 胜 / {status?.total_games ?? status?.games ?? 0} 场
               <span
                 style={{
                   fontSize: 14,
                   fontWeight: 600,
                   marginLeft: 8,
-                  color: (status?.win_rate || 0) >= 50 ? 'var(--hs-emerald)' : 'var(--hs-text-muted)',
+                  color:
+                    (status?.total_win_rate ?? status?.win_rate ?? 0) >= 50
+                      ? 'var(--hs-emerald)'
+                      : 'var(--hs-text-muted)',
                 }}
               >
-                {status?.games ? `${status.win_rate}%` : '--'}
+                {(status?.total_games ?? status?.games ?? 0)
+                  ? `${status?.total_games != null ? status.total_win_rate : status?.win_rate}%`
+                  : '--'}
               </span>
             </div>
             <div style={{ marginTop: 3, fontSize: 12, color: 'var(--hs-text-secondary)' }}>
-              策略自动认输：{status?.concede_count ?? 0} 场
+              本次：{status?.wins ?? 0} 胜 / {status?.games ?? 0} 场
+              {status?.games ? ` (${status.win_rate}%)` : ''}
+              {' · '}
+              自动认输 {status?.total_concede_count ?? status?.concede_count ?? 0} 场
             </div>
           </div>
         </div>
@@ -1559,6 +1708,78 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
             )}
           </div>
         ) : null}
+      </Modal>
+
+      <Modal
+        open={modelModalOpen}
+        onCancel={() => setModelModalOpen(false)}
+        title="切换 HearthPilot 实战推理模型"
+        width={520}
+        footer={[
+          onOpenModelManager ? (
+            <Button
+              key="manage"
+              type="link"
+              style={{ float: 'left', paddingLeft: 0 }}
+              onClick={() => {
+                setModelModalOpen(false);
+                onOpenModelManager();
+              }}
+            >
+              前往模型管理 →
+            </Button>
+          ) : null,
+          <Button
+            key="official"
+            loading={switchingModelBusy === 'revert'}
+            disabled={switchingModelBusy === 'apply'}
+            onClick={() => void handleRevertOfficialFromModal()}
+          >
+            切回官方权重
+          </Button>,
+          <Button
+            key="apply"
+            type="primary"
+            loading={switchingModelBusy === 'apply'}
+            disabled={!pickedModelId || switchingModelBusy === 'revert'}
+            onClick={() => void handleApplyPickedModel()}
+          >
+            应用模型
+          </Button>,
+        ]}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 8 }}>
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            选择用于全自动挂机与只读 AI 提示浮窗的策略权重（切换后立即生效并热重载推理引擎）：
+          </Text>
+          <Select
+            size="large"
+            loading={modelListLoading}
+            style={{ width: '100%' }}
+            value={pickedModelId || undefined}
+            onChange={setPickedModelId}
+            options={availableModels.map((m) => ({
+              value: m.id,
+              label: (
+                <Space size={8}>
+                  <span style={{ fontWeight: 600 }}>{m.display_name}</span>
+                  <Tag
+                    bordered={false}
+                    color={m.source === 'official' ? 'processing' : 'success'}
+                    style={{ margin: 0, fontSize: 11 }}
+                  >
+                    {m.source_label}
+                  </Tag>
+                  {m.is_active_inference && (
+                    <Tag bordered={false} color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                      当前使用
+                    </Tag>
+                  )}
+                </Space>
+              ),
+            }))}
+          />
+        </div>
       </Modal>
     </div>
   );

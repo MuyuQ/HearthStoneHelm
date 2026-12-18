@@ -161,12 +161,49 @@ def _augmented_env(extra: Optional[dict[str, str]] = None) -> dict[str, str]:
     return env
 
 
+def _is_windows_store_alias(path_str: Optional[str]) -> bool:
+    if not path_str:
+        return False
+    norm = str(path_str).replace("/", "\\").lower()
+    return "\\microsoft\\windowsapps\\" in norm
+
+
+def _find_usable_python(env: Optional[dict[str, str]] = None) -> Optional[str]:
+    search_path = (env or _augmented_env()).get("PATH")
+    candidates = [
+        sys.executable,
+        shutil.which("python3", path=search_path),
+        shutil.which("python", path=search_path),
+    ]
+    for cand in candidates:
+        if not cand or _is_windows_store_alias(cand):
+            continue
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
 def find_uv_binary(env: Optional[dict[str, str]] = None) -> Optional[str]:
     home = Path.home()
+    local_app_data = os.environ.get("LOCALAPPDATA", "")
+    app_data = os.environ.get("APPDATA", "")
     candidates = (
         [
             home / ".local" / "bin" / "uv.exe",
             home / ".cargo" / "bin" / "uv.exe",
+            *(
+                [Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "uv.exe"]
+                if local_app_data
+                else []
+            ),
+            *(
+                [
+                    Path(app_data) / "Python" / f"Python{ver}" / "Scripts" / "uv.exe"
+                    for ver in ("312", "313", "311", "310")
+                ]
+                if app_data
+                else []
+            ),
         ]
         if IS_WIN
         else [
@@ -574,6 +611,66 @@ def _stream_command(
     return proc.wait()
 
 
+def _install_uv_from_pypi_wheel_win(
+    *,
+    mirror_cfg: dict[str, Any],
+    emit: Callable[[str], None],
+) -> Optional[str]:
+    import hashlib
+    import urllib.parse
+    import zipfile
+
+    simple_urls = [f"{mirror_cfg['pypi_index'].rstrip('/')}/uv/"]
+    for key in ("tuna", "ustc", "official"):
+        u = f"{MIRROR_SOURCES[key]['pypi_index'].rstrip('/')}/uv/"
+        if u not in simple_urls:
+            simple_urls.append(u)
+
+    dest_dir = Path.home() / ".local" / "bin"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for simple_url in simple_urls:
+        try:
+            emit(f"[1/6] 正在通过 PyPI 镜像直接提取 Windows uv：{simple_url}")
+            with urllib.request.urlopen(simple_url, timeout=20) as resp:
+                html = resp.read().decode("utf-8", errors="ignore")
+            matches = re.findall(r'href=["\']([^"\']*win_amd64\.whl[^"\']*)["\']', html, flags=re.IGNORECASE)
+            if not matches:
+                continue
+            raw_href = matches[-1]
+            sha_m = re.search(r"#sha256=([0-9a-fA-F]{64})", raw_href)
+            expected_sha = sha_m.group(1).lower() if sha_m else None
+            whl_url = urllib.parse.urljoin(simple_url, raw_href.split("#", 1)[0])
+            with tempfile.NamedTemporaryFile(suffix=".whl", delete=False) as tf:
+                tmp_whl = Path(tf.name)
+            try:
+                urllib.request.urlretrieve(whl_url, str(tmp_whl))
+                if expected_sha:
+                    actual = hashlib.sha256(tmp_whl.read_bytes()).hexdigest().lower()
+                    if actual != expected_sha:
+                        raise RuntimeError(f"SHA256 mismatch: {actual} != {expected_sha}")
+                extracted_uv = False
+                with zipfile.ZipFile(tmp_whl, "r") as zf:
+                    for member in zf.namelist():
+                        low = member.lower()
+                        if low.endswith(("/scripts/uv.exe", "/scripts/uvx.exe", "/scripts/uvw.exe")):
+                            target = dest_dir / Path(member).name
+                            target.write_bytes(zf.read(member))
+                            if target.name.lower() == "uv.exe":
+                                extracted_uv = True
+                uv_path = dest_dir / "uv.exe"
+                if extracted_uv and uv_path.is_file():
+                    emit(f"[1/6] 已通过镜像包提取 uv：{uv_path}")
+                    return str(uv_path)
+            finally:
+                try:
+                    tmp_whl.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        except Exception as exc:
+            emit(f"[1/6] 当前镜像提取 uv 失败，将自动切换下一源：{exc}")
+    return None
+
+
 def _install_uv_if_missing(
     *,
     project_root: Path,
@@ -587,7 +684,7 @@ def _install_uv_if_missing(
         return existing
 
     emit(f"[1/6] 正在通过 {mirror_cfg['label']} 安装 uv 包管理器…")
-    sys_py = shutil.which("python3", path=env.get("PATH")) or shutil.which("python", path=env.get("PATH")) or sys.executable
+    sys_py = _find_usable_python(env)
     if sys_py:
         rc = _stream_command(
             [
@@ -627,7 +724,12 @@ def _install_uv_if_missing(
             if found:
                 return found
 
-    emit("[1/6] pip 通道未直接产出 uv 可执行文件，正在回退至 Astral 官方安装脚本…")
+    if IS_WIN:
+        wheel_uv = _install_uv_from_pypi_wheel_win(mirror_cfg=mirror_cfg, emit=emit)
+        if wheel_uv:
+            return wheel_uv
+
+    emit("[1/6] pip / 镜像轮子通道未直接产出 uv，正在回退至 Astral 官方安装脚本…")
     if IS_WIN:
         rc = _stream_command(
             [

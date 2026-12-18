@@ -3018,6 +3018,11 @@ def Battling():
                     info_print("你赢得了这场对战")
                 else:
                     info_print("你输了")
+                try:
+                    import cumulative_stats
+                    cumulative_stats.record_game(won=won_game)
+                except Exception:
+                    pass
                 _record_human_session_game_end()
                 return next_state
             if next_state == FSM_ERROR:

@@ -317,14 +317,26 @@ def _resolve_dotnet(configured: str = "") -> Optional[str]:
     candidates: list[Path] = []
     if env_root := os.environ.get("DOTNET_ROOT"):
         candidates.append(Path(env_root) / binary)
+    candidates.append(Path.home() / ".dotnet" / binary)
+    if sys.platform != "win32":
+        try:
+            import pwd
+
+            pw_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            if pw_home != Path.home():
+                candidates.append(pw_home / ".dotnet" / binary)
+        except Exception:
+            pass
     candidates.extend([
-        Path.home() / ".dotnet" / binary,
         Path("/usr/local/share/dotnet/dotnet"),
         Path("/opt/homebrew/bin/dotnet"),
     ])
     for cand in candidates:
-        if cand.is_file():
-            return str(cand.resolve())
+        try:
+            if cand.is_file():
+                return str(cand.resolve())
+        except OSError:
+            continue
     return shutil.which("dotnet")
 
 
@@ -714,72 +726,99 @@ class HearthPilotPlanner:
                 pilot_root=self._pilot_root_override,
                 checkpoint=self._checkpoint_override,
             )
-            _ensure_pilot_client_on_path(self._paths["pilot_root"])
-            from decision_client import DecisionClient
+            self._client = self.start_client(self._paths, self._device_override)
+            return self._client
 
-            ckpt = self._paths["checkpoint"]
-            if ckpt is None or not Path(ckpt).is_file():
-                raise FileNotFoundError(f"HearthPilot checkpoint missing: {ckpt}")
-            worker = self._paths["worker_dll"]
-            if not Path(worker).is_file():
-                raise FileNotFoundError(f"HearthPilot Experiment.dll missing: {worker}")
-            dotnet = self._paths["dotnet_bin"]
-            if dotnet:
-                dotnet_dir = str(Path(dotnet).parent)
-                os.environ.setdefault("DOTNET_ROOT", dotnet_dir)
-                cur_path = os.environ.get("PATH", "")
-                if dotnet_dir not in cur_path.split(os.pathsep):
-                    os.environ["PATH"] = f"{dotnet_dir}{os.pathsep}{cur_path}"
+    @staticmethod
+    def start_client(paths: dict[str, Any], device_override: str | None = None):
+        _ensure_pilot_client_on_path(paths["pilot_root"])
+        from decision_client import DecisionClient
 
-            device = self._device_override or self._paths["device"]
-            cfg = {
-                "model": str(ckpt),
-                "decks": str(self._paths["decks_file"]),
-                "backend_cwd": str(self._paths["exp_dir"]),
-                "backend_command": [
-                    sys.executable,
-                    "autostone_advisor_bridge.py",
-                    "--ckpt",
-                    "{model}",
-                    "--worker",
-                    str(worker),
-                    "--decks",
-                    "{decks}",
-                    "--device",
-                    str(device),
-                    "--ev-rerank-top",
-                    str(self._paths["ev_rerank_top"]),
-                    "--ev-prior-lambda",
-                    str(self._paths["ev_prior_lambda"]),
-                ],
-            }
-            client = DecisionClient(cfg, self._paths["client_dir"])
-            client.start()
-            self._client = client
-            return client
+        ckpt = paths["checkpoint"]
+        if ckpt is None or not Path(ckpt).is_file():
+            raise FileNotFoundError(f"HearthPilot checkpoint missing: {ckpt}")
+        worker = paths["worker_dll"]
+        if not Path(worker).is_file():
+            raise FileNotFoundError(f"HearthPilot Experiment.dll missing: {worker}")
+        dotnet = paths["dotnet_bin"]
+        if dotnet:
+            dotnet_dir = str(Path(dotnet).parent)
+            os.environ.setdefault("DOTNET_ROOT", dotnet_dir)
+            cur_path = os.environ.get("PATH", "")
+            if dotnet_dir not in cur_path.split(os.pathsep):
+                os.environ["PATH"] = f"{dotnet_dir}{os.pathsep}{cur_path}"
+
+        device = device_override or paths["device"]
+        cfg = {
+            "model": str(ckpt),
+            "decks": str(paths["decks_file"]),
+            "backend_cwd": str(paths["exp_dir"]),
+            "backend_command": [
+                sys.executable,
+                "autostone_advisor_bridge.py",
+                "--ckpt",
+                "{model}",
+                "--worker",
+                str(worker),
+                "--decks",
+                "{decks}",
+                "--device",
+                str(device),
+                "--ev-rerank-top",
+                str(paths["ev_rerank_top"]),
+                "--ev-prior-lambda",
+                str(paths["ev_prior_lambda"]),
+            ],
+        }
+        client = DecisionClient(cfg, paths["client_dir"])
+        client.start()
+        return client
+
+    @staticmethod
+    def _stop_client(client) -> None:
+        if client is None:
+            return
+        stopper = getattr(client, "stop", None) or getattr(client, "close", None)
+        if callable(stopper):
+            try:
+                stopper()
+            except Exception:
+                pass
 
     def close(self) -> None:
         with self._lock:
-            if self._client is not None and self._client is not self._injected_client:
-                stopper = getattr(self._client, "stop", None) or getattr(self._client, "close", None)
-                if callable(stopper):
-                    try:
-                        stopper()
-                    except Exception:
-                        pass
+            if self._client is not self._injected_client:
+                self._stop_client(self._client)
                 self._client = None
 
-    def reload_checkpoint(self, checkpoint_path: str | Path | None = None) -> dict[str, Any]:
-        """Hot-swap HearthPilot `.pt` weights without restarting the Operation Layer."""
+    def reload_checkpoint(
+        self,
+        checkpoint_path: str | Path | None = None,
+        *,
+        on_ready: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        """Prepare the replacement before changing the live client's checkpoint."""
         with self._lock:
-            self._checkpoint_override = checkpoint_path
-            self.close()
-            self._paths = resolve_hearthpilot_paths(
-                pilot_root=self._pilot_root_override,
-                checkpoint=self._checkpoint_override,
+            paths = resolve_hearthpilot_paths(
+                pilot_root=self._pilot_root_override, checkpoint=checkpoint_path,
             )
-            if self._injected_client is None:
-                self._ensure_client()
+            candidate = (
+                self.start_client(paths, self._device_override)
+                if self._injected_client is None else self._injected_client
+            )
+            if on_ready is not None:
+                try:
+                    on_ready()
+                except Exception:
+                    if candidate is not self._injected_client:
+                        self._stop_client(candidate)
+                    raise
+            previous = self._client
+            self._client = candidate
+            self._paths = paths
+            self._checkpoint_override = checkpoint_path
+            if previous is not self._injected_client:
+                self._stop_client(previous)
             return self.engine_info()
 
     def reset_game(self) -> None:

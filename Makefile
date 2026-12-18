@@ -82,8 +82,8 @@ test-py:
 	uv run --no-sync pytest -q
 
 test-fe:
-	@echo "🧪 Running Frontend overlay tests..."
-	node --experimental-strip-types --test $(FRONTEND_DIR)/tests/matchOverlay.test.mjs
+	@echo "🧪 Running Frontend & Desktop unit tests..."
+	node --experimental-strip-types --test $(FRONTEND_DIR)/tests/matchOverlay.test.mjs $(FRONTEND_DIR)/tests/windowsBootstrap.test.mjs $(FRONTEND_DIR)/tests/hearthstoneArt.test.mjs
 
 web:
 	@echo "🎨 Building React WebUI & syncing to $(DESKTOP_DIR)/web-dist..."

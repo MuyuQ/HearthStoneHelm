@@ -13,6 +13,7 @@ import zhCN from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import {
+  Brain,
   CalendarCheck,
   Compass,
   Desktop,
@@ -24,13 +25,14 @@ import {
 } from '@phosphor-icons/react';
 import { api, detectHostPlatform, forceStopAutomation } from './api';
 import { matchView } from './matchView';
+import { useLogTail } from './useLogTail';
 import type {
   HearthPilotEndpointInfo,
-  LogEntry,
   StatusSnapshot,
   ThemeMode,
 } from './types';
 import { RunCockpit } from './components/RunCockpit';
+import { ModelTrainingPanel, type TrainingSubTab } from './components/ModelTrainingPanel';
 import { SurrenderPanel } from './components/SurrenderPanel';
 import { HumanizationPanel } from './components/HumanizationPanel';
 import { ScheduleSystemPanel } from './components/ScheduleSystemPanel';
@@ -38,7 +40,7 @@ import { InitializationPage } from './components/InitializationPage';
 
 dayjs.locale('zh-cn');
 
-type NavTab = 'cockpit' | 'surrender' | 'human' | 'system';
+type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system';
 
 const THEME_STORAGE_KEY = 'hs_mac_pilot_theme_mode';
 
@@ -54,19 +56,23 @@ function InnerShell({
   onSyncServerTheme: (m: ThemeMode | null | undefined) => void;
 }) {
   const { message } = AntdApp.useApp();
-  const [activeTab, setActiveTab] = useState<NavTab>('cockpit');
+  const trainingLaunch = window.location.hash.includes('training=1');
+  const [activeTab, setActiveTab] = useState<NavTab>(trainingLaunch ? 'training' : 'cockpit');
+  const [trainingSubTab, setTrainingSubTab] = useState<TrainingSubTab>('train');
   const [status, setStatus] = useState<StatusSnapshot | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [pilotInfo, setPilotInfo] = useState<HearthPilotEndpointInfo | null>(null);
   const [connected, setConnected] = useState<boolean>(true);
   const [showInitPage, setShowInitPage] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.location.hash.includes('setup=1') || window.location.hash.includes('init=1');
   });
-  const seqRef = useRef<number>(0);
-  const fetchingLogs = useRef(false);
+  const followingMatch = Boolean(status?.running || status?.advising || status?.phase === 'waiting');
+  const { lines: logs, clear: clearLogs } = useLogTail(
+    api.getLogs, followingMatch || (activeTab === 'cockpit' && !showInitPage), followingMatch ? 500 : 1000, 700,
+  );
   const statusRequest = useRef(0);
   const serverThemeSyncedRef = useRef<boolean>(false);
+  const startupGateCheckedRef = useRef<boolean>(false);
 
   const isElectron = useMemo(() => {
     if (typeof window === 'undefined') return false;
@@ -101,33 +107,6 @@ function InnerShell({
     }
   }, [onSyncServerTheme]);
 
-  const fetchLogs = useCallback(async () => {
-    if (fetchingLogs.current) return;
-    fetchingLogs.current = true;
-    try {
-      const resp = await api.getLogs(seqRef.current);
-      const nextSeq = resp.seq ?? resp.next_seq;
-      if (typeof nextSeq === 'number') {
-        if (nextSeq < seqRef.current) {
-          seqRef.current = 0;
-          setLogs([]);
-          return;
-        }
-        seqRef.current = nextSeq;
-      }
-      if (resp.lines && resp.lines.length > 0) {
-        setLogs((prev) => {
-          const merged = [...prev, ...resp.lines!];
-          return merged.length > 700 ? merged.slice(-700) : merged;
-        });
-      }
-    } catch {
-      // transient disconnect handled by fetchStatus
-    } finally {
-      fetchingLogs.current = false;
-    }
-  }, []);
-
   const fetchPilot = useCallback(async () => {
     try {
       const info = await api.getHearthPilot();
@@ -139,16 +118,14 @@ function InnerShell({
 
   useEffect(() => {
     void fetchStatus();
-    void fetchLogs();
     void fetchPilot();
 
     const timer = window.setInterval(() => {
       void fetchStatus();
-      void fetchLogs();
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [fetchStatus, fetchLogs, fetchPilot]);
+  }, [fetchStatus, fetchPilot]);
 
   const handleEmergencyCancel = useCallback(async () => {
     try {
@@ -200,9 +177,9 @@ function InnerShell({
   }, [handleEmergencyCancel, isElectron]);
 
   // Startup initialization check: inspect OS permissions (Accessibility & Screen Recording)
-  // AND runtime dependencies. If any prerequisite is missing, lock onto the Onboarding Guide!
+  // AND runtime dependencies once on initial mount.
   useEffect(() => {
-    if (showInitPage) return;
+    if (startupGateCheckedRef.current || showInitPage || trainingLaunch) return;
     let cancelled = false;
     const isMac = hostPlatform === 'darwin';
     (async () => {
@@ -237,14 +214,23 @@ function InnerShell({
         }
       }
 
-      if (!cancelled && (!depsOk || !permsOk)) {
-        setShowInitPage(true);
+      if (!cancelled) {
+        startupGateCheckedRef.current = true;
+        if (!depsOk || !permsOk) setShowInitPage(true);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [hostPlatform, showInitPage]);
+  }, [hostPlatform, showInitPage, trainingLaunch]);
+
+  const finishSetup = useCallback((trainingOnly: boolean) => {
+    startupGateCheckedRef.current = true;
+    if (trainingOnly) setActiveTab('training');
+    setShowInitPage(false);
+    void fetchStatus();
+    void fetchPilot();
+  }, [fetchStatus, fetchPilot]);
 
   const isRunning = Boolean(status?.running || status?.starting);
   const view = useMemo(() => matchView(status, logs), [status, logs]);
@@ -364,6 +350,21 @@ function InnerShell({
                 ),
               },
               {
+                value: 'training',
+                label: (
+                  <Space size={6} style={{ paddingInline: 4 }}>
+                    <Brain size={15} weight={activeTab === 'training' ? 'fill' : 'regular'} />
+                    <span>模型训练</span>
+                    {status?.training_running && (
+                      <span
+                        className="hs-status-dot pulsing"
+                        style={{ backgroundColor: 'var(--hs-accent)' }}
+                      />
+                    )}
+                  </Space>
+                ),
+              },
+              {
                 value: 'surrender',
                 label: (
                   <Space size={6} style={{ paddingInline: 4 }}>
@@ -458,11 +459,8 @@ function InnerShell({
         <main className="hs-main-container" style={{ width: '100%' }}>
           {showInitPage ? (
             <InitializationPage
-              onComplete={() => {
-                setShowInitPage(false);
-                void fetchStatus();
-                void fetchPilot();
-              }}
+              startInTrainingMode={activeTab === 'training'}
+              onComplete={finishSetup}
             />
           ) : (
             <>
@@ -475,8 +473,21 @@ function InnerShell({
                   pilotInfo={pilotInfo}
                   onRefreshStatus={fetchStatus}
                   onRefreshPilot={fetchPilot}
-                  onClearLocalLogs={() => setLogs([])}
+                  onClearLocalLogs={clearLogs}
                   onOpenInitPage={() => setShowInitPage(true)}
+                  onOpenModelManager={() => {
+                    setTrainingSubTab('models');
+                    setActiveTab('training');
+                  }}
+                />
+              )}
+              {activeTab === 'training' && (
+                <ModelTrainingPanel
+                  subTab={trainingSubTab}
+                  onChangeSubTab={setTrainingSubTab}
+                  onOpenInitPage={() => setShowInitPage(true)}
+                  onRefreshStatus={fetchStatus}
+                  onRefreshPilot={fetchPilot}
                 />
               )}
               {activeTab === 'surrender' && (

@@ -21,6 +21,7 @@ from __future__ import annotations
 # 这样 click.py / FSM_action.py 里的 `from hslegend...` 也能导入（等价 pip install -e .）。
 import _srcpath  # noqa: F401
 import hs_logging
+from hslegend.log_tail import bounded_log_text, log_page
 from web_runtime import resident as _web_resident
 
 import re
@@ -512,7 +513,9 @@ def save_config(cfg: dict):
 
 # ---------------------------------------------------------------- 运行日志缓冲
 _log_seq = 0
-_log_buffer = deque(maxlen=LOG_BUFFER_SIZE)
+_log_stream_id = secrets.token_hex(8)
+# The environment can tune retention without removing the in-memory ceiling.
+_log_buffer = deque(maxlen=max(0, min(LOG_BUFFER_SIZE, 3000)))
 _log_lock = threading.Lock()
 
 # 运行日志的自动裁剪：文件超过 LOG_TRIM_BYTES 就只留最后 LOG_TRIM_KEEP_LINES 行。
@@ -550,10 +553,11 @@ def _log(level: str, msg: str):
     global _log_seq
     raw_text = str(msg)
     text = hs_logging.strip_log_prefixes(raw_text) or raw_text
+    retained_text = bounded_log_text(text)
     ctx = hs_logging.current_context_tag()
-    display_text = f"{ctx} {text}" if ctx else text
+    display_text = bounded_log_text(f"{ctx} {retained_text}") if ctx else retained_text
     try:
-        meta = script_logs.classify_log_entry(level, text)
+        meta = script_logs.classify_log_entry(level, retained_text)
     except Exception:
         meta = {}
     entry = {
@@ -571,15 +575,15 @@ def _log(level: str, msg: str):
         entry["seq"] = _log_seq
         _log_buffer.append(entry)
     try:
-        action_feed.push(text, level)
+        action_feed.push(retained_text, level)
     except Exception:
         pass
-    if log_overlay is not None and _overlay_key(text):
+    if log_overlay is not None and _overlay_key(retained_text):
         try:
-            log_overlay.push(text, level)
+            log_overlay.push(retained_text, level)
         except Exception:
             pass
-    _record_battle(level, text)
+    _record_battle(level, retained_text)
     path = RUNTIME_LOG
     hs_logging.write_runtime_log(path, level, text)
     now = time.time()
@@ -1255,6 +1259,14 @@ def take_logs_after(seq: int):
     with _log_lock:
         lines = [e for e in _log_buffer if e["seq"] > seq]
         return lines, _log_seq
+
+
+def _log_cursor(query: dict) -> tuple[int, str]:
+    try:
+        after = int(query.get("seq", ["0"])[0])
+    except (TypeError, ValueError):
+        after = 0
+    return after, query.get("stream_id", [""])[0]
 
 
 # ---------------------------------------------------------------- stdout 捕获
@@ -6915,6 +6927,16 @@ def status_snapshot():
         overlay_running = bool(log_overlay is not None and log_overlay.is_running())
     except Exception:
         overlay_running = False
+    try:
+        import cumulative_stats as _cum_stats
+        cum_stats = _cum_stats.load_stats()
+    except Exception:
+        cum_stats = {
+            "total_games": games,
+            "total_wins": wins,
+            "total_concede_count": concedes,
+            "total_win_rate": win_rate,
+        }
     # 常驻状态（判定在 R1 的监督器里；这里只读快照 + 恢复进度 + 告警）。
     resident_state = _resident_state()
     return {
@@ -6945,6 +6967,10 @@ def status_snapshot():
         "wins": wins,
         "concede_count": concedes,
         "win_rate": win_rate,
+        "total_games": int(cum_stats["total_games"]),
+        "total_wins": int(cum_stats["total_wins"]),
+        "total_concede_count": int(cum_stats["total_concede_count"]),
+        "total_win_rate": float(cum_stats["total_win_rate"]),
         "game_elapsed_sec": elapsed,
         "schedule_start": start_iso,
         "schedule_end": end_iso,
@@ -6985,6 +7011,8 @@ def status_snapshot():
         "hotkey_ok": hotkey_ok,
         "hotkey_label": STOP_HOTKEY_DISPLAY,
         "theme_mode": theme_mode_setting(),
+        "training_running": _training_is_busy_safe(),
+        "active_inference_model": _active_inference_model_brief(),
     }
 
 
@@ -7058,9 +7086,32 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return False
 
+    def _send_attachment_file(self, file_path: Path, download_name: str, content_type: str = "application/octet-stream") -> None:
+        from urllib.parse import quote
+
+        size = file_path.stat().st_size
+        ascii_fallback = re.sub(r"[^A-Za-z0-9._-]+", "_", download_name) or "download.bin"
+        utf8_quoted = quote(download_name, safe="")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(size))
+        self.send_header(
+            "Content-Disposition",
+            f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_quoted}",
+        )
+        self.send_header("Cache-Control", "no-store")
+        self._send_cors_headers()
+        self.end_headers()
+        with file_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(256 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
     def _read_json(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > 1024 * 1024:
+        if length <= 0 or length > 2 * 1024 * 1024:
             return {}
         raw = self.rfile.read(length)
         try:
@@ -7117,12 +7168,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_update_status())
             elif path == "/api/logs":
                 q = parse_qs(parsed.query)
-                try:
-                    seq = int(q.get("seq", ["0"])[0])
-                except (TypeError, ValueError):
-                    seq = 0
-                lines, max_seq = take_logs_after(seq)
-                self._json({"seq": max_seq, "lines": lines})
+                seq, client_stream = _log_cursor(q)
+                if q.get("batch") == ["1"]:
+                    with _log_lock:
+                        page = log_page(_log_buffer, _log_seq, _log_stream_id, seq, client_stream)
+                    self._json(page)
+                else:
+                    lines, max_seq = take_logs_after(seq)
+                    self._json({"seq": max_seq, "lines": lines})
             elif path == "/api/check_log":
                 q = parse_qs(parsed.query)
                 self._json(check_log_dir(q.get("path", [""])[0]))
@@ -7146,6 +7199,63 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(api_queue_get())
             elif path == "/api/hearthpilot":
                 self._json(api_hearthpilot_status())
+            elif path == "/api/training/overview":
+                self._json(api_training_overview())
+            elif path == "/api/training/status":
+                q = parse_qs(parsed.query)
+                self._json(api_training_status(include_logs=q.get("logs") != ["0"]))
+            elif path == "/api/training/logs":
+                seq, client_stream = _log_cursor(parse_qs(parsed.query))
+                self._json(_get_training_svc().training_log_tail(seq, client_stream))
+            elif path == "/api/training/jobs":
+                self._json(api_training_jobs())
+            elif path == "/api/training/job-logs":
+                q = parse_qs(parsed.query)
+                try:
+                    limit_val = int(q.get("limit", ["300"])[0] or 300)
+                except ValueError:
+                    limit_val = 300
+                try:
+                    self._json(_get_training_svc().get_training_job_logs(q.get("run_id", [""])[0], limit=limit_val))
+                except (OSError, ValueError) as exc:
+                    self._json({"ok": False, "error": str(exc)}, 400)
+            elif path == "/api/training/learning-curve":
+                q = parse_qs(parsed.query)
+                try:
+                    curve = _get_training_svc().learning_curve(q.get("id", [""])[0])
+                    self._json({"ok": True, "curve": curve})
+                except (OSError, ValueError) as exc:
+                    self._json({"ok": False, "error": str(exc)}, 400)
+            elif path == "/api/evaluation/status":
+                self._json(api_evaluation_status())
+            elif path == "/api/evaluation/jobs":
+                self._json(api_evaluation_jobs())
+            elif path == "/api/evaluation/report":
+                q = parse_qs(parsed.query)
+                try:
+                    self._json(_get_training_svc().get_evaluation_report(q.get("id", [""])[0]))
+                except (OSError, ValueError) as exc:
+                    self._json({"ok": False, "error": str(exc)}, 400)
+            elif path == "/api/models":
+                self._json(api_models_list())
+            elif path == "/api/models/export":
+                q = parse_qs(parsed.query)
+                mid = q.get("id", [""])[0]
+                try:
+                    pt_path, dl_name = _get_training_svc().export_weight_file(mid)
+                except Exception as exc:
+                    self._json({"ok": False, "error": str(exc)}, 400)
+                    return
+                self._send_attachment_file(pt_path, dl_name, "application/octet-stream")
+            elif path == "/api/models/backup":
+                q = parse_qs(parsed.query)
+                mid = q.get("id", [""])[0]
+                try:
+                    zip_path, dl_name = _get_training_svc().build_run_backup_zip(mid)
+                except Exception as exc:
+                    self._json({"ok": False, "error": str(exc)}, 400)
+                    return
+                self._send_attachment_file(zip_path, dl_name, "application/zip")
             elif path == "/api/env/status":
                 self._json(api_env_status())
             elif path == "/api/box_context":
@@ -7159,16 +7269,51 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._json({"ok": False, "error": str(exc)}, 500)
 
+    def do_DELETE(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/models":
+            self._json({"ok": False, "error": "未知接口"}, 404)
+            return
+        # The console serves this action over same-origin loopback. It is excluded from CORS.
+        origin = self.headers.get("Origin", "")
+        host = self.headers.get("Host", "")
+        if origin and (
+            origin != f"http://{host}" or urlparse(origin).hostname not in ("localhost", "127.0.0.1", "::1")
+        ):
+            self._json({"ok": False, "error": "请从本机客户端删除模型。"}, 403)
+            return
+        try:
+            model_id = parse_qs(parsed.query).get("id", [""])[0]
+            self._json(_get_training_svc().delete_model(model_id))
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except RuntimeError as exc:
+            self._json({"ok": False, "error": str(exc)}, 409)
+        except OSError as exc:
+            self._json({"ok": False, "error": f"删除模型失败：{exc}"}, 500)
+
     def do_POST(self):
         try:
             parsed = urlparse(self.path)
+            path = parsed.path
+            if path == "/api/models/import":
+                length = int(self.headers.get("Content-Length") or 0)
+                if length <= 0 or length > 512 * 1024 * 1024:
+                    self._json({"ok": False, "error": "上传文件为空或超过 512MB 限制"}, 400)
+                    return
+                raw_bytes = self.rfile.read(length)
+                q = parse_qs(parsed.query)
+                fname = q.get("filename", ["imported.pt"])[0]
+                cname = q.get("name", [""])[0]
+                payload, code = api_models_import(fname, raw_bytes, cname)
+                self._json(payload, code)
+                return
             body = {}
             try:
                 body = self._read_json()
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
                 return
-            path = parsed.path
             if path == "/api/config":
                 self._json(api_save_config(body))
             elif path == "/api/start":
@@ -7269,6 +7414,43 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/update/restart":
                 payload, code = api_update_restart(body)
                 self._json(payload, code)
+            elif path == "/api/training/plan":
+                self._json(api_training_plan(body))
+            elif path == "/api/training/deck/validate":
+                self._json(api_training_deck_validate(body))
+            elif path == "/api/training/deck/preview":
+                self._json(api_training_deck_preview(body))
+            elif path == "/api/training/start":
+                payload, code = api_training_start(body)
+                self._json(payload, code)
+            elif path == "/api/training/pause":
+                self._json(api_training_pause(body))
+            elif path == "/api/training/resume":
+                payload, code = api_training_resume(body)
+                self._json(payload, code)
+            elif path == "/api/training/stop":
+                self._json(api_training_stop(body))
+            elif path == "/api/evaluation/start":
+                payload, code = api_evaluation_start(body)
+                self._json(payload, code)
+            elif path == "/api/evaluation/curve_batch":
+                payload, code = api_evaluation_curve_batch(body)
+                self._json(payload, code)
+            elif path == "/api/evaluation/stop":
+                self._json(api_evaluation_stop(body))
+            elif path == "/api/models/rename":
+                payload, code = api_models_rename(body)
+                self._json(payload, code)
+            elif path == "/api/models/activate":
+                payload, code = api_models_activate(body)
+                self._json(payload, code)
+            elif path == "/api/models/revert_official":
+                payload, code = api_models_revert_official(body)
+                self._json(payload, code)
+            elif path == "/api/models/reveal":
+                self._json(api_models_reveal(body))
+            elif path == "/api/stats/reset":
+                self._json(api_stats_reset(body))
             else:
                 self._json({"ok": False, "error": "未知接口"}, 404)
         except Exception as exc:
@@ -7511,6 +7693,277 @@ def api_save_hearthpilot(body=None):
     }
 
 
+def _get_training_svc():
+    from hslegend.adapters.hearthpilot.training_service import get_training_service
+
+    return get_training_service(project_root=REPO_ROOT, log_sink=_log)
+
+
+def _training_is_busy_safe() -> bool:
+    try:
+        return bool(_get_training_svc().is_busy())
+    except Exception:
+        return False
+
+
+def _active_inference_model_brief():
+    try:
+        m = _get_training_svc().active_inference_model()
+        if not m:
+            return None
+        return {
+            "id": m["id"],
+            "display_name": m["display_name"],
+            "source": m["source"],
+            "source_label": m["source_label"],
+            "filename": m["filename"],
+            "location_display": m["location_display"],
+        }
+    except Exception:
+        return None
+
+
+def api_training_overview() -> dict:
+    return _get_training_svc().full_overview()
+
+
+def api_training_jobs() -> dict:
+    svc = _get_training_svc()
+    return {
+        "ok": True,
+        "jobs": svc.list_training_jobs(),
+    }
+
+
+def api_training_status(*, include_logs: bool = True) -> dict:
+    svc = _get_training_svc()
+    return {
+        "ok": True,
+        "training": svc.training_status(include_logs=include_logs),
+        "models": svc.list_models(),
+        "active_inference_model": svc.active_inference_model(),
+    }
+
+
+def api_training_plan(body=None) -> dict:
+    body = body or {}
+    plan = _get_training_svc().recommend_plan(
+        budget_minutes=int(body.get("budget_minutes") or 30),
+        mode=str(body.get("mode") or "online"),
+        manual=bool(body.get("manual")),
+        manual_games_per_round=int(body.get("games_per_round") or 16),
+        manual_rounds=int(body.get("rounds") or 3),
+        opponent_count=int(body.get("opponent_count") or 0),
+    )
+    return {"ok": True, "plan": plan}
+
+
+def api_training_deck_validate(body=None) -> dict:
+    from hslegend.adapters.hearthpilot.deck_utils import validate_decks
+
+    body = body or {}
+    return validate_decks(
+        str(body.get("code") or ""),
+        custom_name=str(body.get("name") or ""),
+        allow_multiple=bool(body.get("allow_multiple")),
+    )
+
+
+def api_training_deck_preview(body=None) -> dict:
+    from hslegend.adapters.hearthpilot.deck_utils import preview_builtin_or_custom_deck
+
+    body = body or {}
+    try:
+        deck = preview_builtin_or_custom_deck(
+            deck_name=str(body.get("name") or ""),
+            deck_code=str(body.get("code") or ""),
+        )
+        return {"ok": True, "deck": deck}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def api_training_start(body=None):
+    body = body or {}
+    try:
+        status = _get_training_svc().start_training(body)
+        _ensure_macos_awake()
+        return {"ok": True, "training": status}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    except Exception as exc:
+        return {"ok": False, "error": f"启动训练失败：{exc}"}, 500
+
+
+def api_training_pause(body=None) -> dict:
+    del body
+    status = _get_training_svc().pause_training()
+    return {"ok": True, "training": status}
+
+
+def api_training_resume(body=None):
+    body = body or {}
+    try:
+        status = _get_training_svc().resume_training(body)
+        _ensure_macos_awake()
+        return {"ok": True, "training": status}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    except Exception as exc:
+        return {"ok": False, "error": f"恢复训练失败：{exc}"}, 500
+
+
+def api_training_stop(body=None) -> dict:
+    del body
+    status = _get_training_svc().stop_training()
+    return {"ok": True, "training": status}
+
+
+def api_stats_reset(body=None) -> dict:
+    del body
+    import cumulative_stats as _cum_stats
+    stats = _cum_stats.reset_stats()
+    _log("SYS", "已手动清零累计战绩与胜率统计。")
+    return {"ok": True, "stats": stats}
+
+
+def api_evaluation_status() -> dict:
+    svc = _get_training_svc()
+    return {
+        "ok": True,
+        "evaluation": svc.evaluation_status(),
+        "models": svc.list_models(),
+    }
+
+
+def api_evaluation_jobs() -> dict:
+    svc = _get_training_svc()
+    return {
+        "ok": True,
+        "jobs": svc.list_evaluation_jobs(),
+    }
+
+
+def api_evaluation_start(body=None):
+    body = body or {}
+    try:
+        status = _get_training_svc().start_evaluation(body)
+        _ensure_macos_awake()
+        return {"ok": True, "evaluation": status}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    except Exception as exc:
+        return {"ok": False, "error": f"启动评测失败：{exc}"}, 500
+
+
+def api_evaluation_curve_batch(body=None):
+    body = body or {}
+    try:
+        status = _get_training_svc().start_curve_batch(body)
+        _ensure_macos_awake()
+        return {"ok": True, "evaluation": status}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    except Exception as exc:
+        return {"ok": False, "error": f"启动曲线采样评测失败：{exc}"}, 500
+
+
+def api_evaluation_stop(body=None) -> dict:
+    del body
+    return {"ok": True, "evaluation": _get_training_svc().stop_evaluation()}
+
+
+def api_models_list() -> dict:
+    svc = _get_training_svc()
+    return {
+        "ok": True,
+        "models": svc.list_models(),
+        "active_inference_model": svc.active_inference_model(),
+    }
+
+
+def api_models_rename(body=None):
+    body = body or {}
+    try:
+        svc = _get_training_svc()
+        updated = svc.rename_model(str(body.get("model_id") or ""), str(body.get("name") or ""))
+        return {"ok": True, "model": updated, "models": svc.list_models()}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+
+
+def api_models_activate(body=None):
+    body = body or {}
+    if CTRL.advisor is not None:
+        return {"ok": False, "error": _CLOSE_ADVISOR}, 409
+    try:
+        res = _get_training_svc().activate_inference_model(str(body.get("model_id") or ""))
+        _LIVE_SERVICES_CACHE["pilot_ts"] = 0.0
+        _LIVE_SERVICES_CACHE["ts"] = 0.0
+        return res, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 500
+
+
+def api_models_revert_official(body=None):
+    del body
+    if CTRL.advisor is not None:
+        return {"ok": False, "error": _CLOSE_ADVISOR}, 409
+    try:
+        res = _get_training_svc().revert_to_official_model()
+        _LIVE_SERVICES_CACHE["pilot_ts"] = 0.0
+        _LIVE_SERVICES_CACHE["ts"] = 0.0
+        return res, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 500
+
+
+def api_models_import(filename: str, raw_bytes: bytes, custom_name: str = ""):
+    try:
+        res = _get_training_svc().import_model_or_backup(
+            filename=filename,
+            raw_bytes=raw_bytes,
+            custom_name=custom_name,
+        )
+        return res, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": f"导入失败：{exc}"}, 500
+
+
+def api_models_reveal(body=None) -> dict:
+    body = body or {}
+    model = _get_training_svc().get_model(str(body.get("model_id") or ""))
+    if model is None:
+        return {"ok": False, "error": "未找到指定的模型"}
+    target = Path(model["checkpoint_path"])
+    if not target.exists():
+        return {"ok": False, "error": "磁盘上的模型文件不存在"}
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(target)], close_fds=True)
+        elif os.name == "nt":
+            subprocess.Popen(["explorer.exe", f"/select,{target}"], close_fds=True)
+        else:
+            subprocess.Popen(["xdg-open", str(target.parent)], close_fds=True)
+        return {"ok": True, "message": "已在系统文件管理器中定位模型文件"}
+    except Exception as exc:
+        return {"ok": False, "error": f"打开所在目录失败：{exc}"}
+
+
 _ENV_INSTALL_MGR = None
 
 
@@ -7699,9 +8152,13 @@ def api_serve_stop(body=None):
 
 
 def _terminate_child_inference_processes() -> None:
-    """关闭本控制台拉起的全部推理子进程树（autostone_advisor_bridge.py / dotnet Experiment.dll），
+    """关闭本控制台拉起的全部推理/训练/评测子进程树（autostone_advisor_bridge.py / training_worker.py / dotnet Experiment.dll），
     显式跳过炉石与战网进程，确保退出后零残留孤儿进程。
     """
+    try:
+        _get_training_svc().shutdown()
+    except Exception:
+        pass
     try:
         fsm = CTRL.fsm
         if fsm is not None:

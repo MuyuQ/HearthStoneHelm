@@ -268,6 +268,11 @@ def maybe_concede(fsm, snapshot) -> bool:
 
 def do_concede(fsm, reason=None) -> None:
     fsm.concede_count += 1
+    try:
+        import cumulative_stats
+        cumulative_stats.record_concede()
+    except Exception:
+        pass
     fsm.manual_controller.output(f"[SYS] {reason or '持续低胜率'}，开始自动认输……")
     try:
         with fsm.click.hearthstone_action_session():

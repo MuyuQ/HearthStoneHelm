@@ -22,15 +22,18 @@ def _session_timestamp(path: Path) -> Optional[datetime]:
 
 def find_latest_session_dir(log_root: Union[str, Path]) -> Optional[Path]:
     """Return the newest valid timestamped session directory."""
-    root = Path(log_root)
-    if not root.is_dir():
-        return None
+    try:
+        root = Path(log_root)
+        if not root.is_dir():
+            return None
 
-    sessions = []
-    for path in root.iterdir():
-        timestamp = _session_timestamp(path)
-        if timestamp is not None:
-            sessions.append((timestamp, path))
+        sessions = []
+        for path in root.iterdir():
+            timestamp = _session_timestamp(path)
+            if timestamp is not None:
+                sessions.append((timestamp, path))
+    except OSError:
+        return None
 
     if not sessions:
         return None
@@ -44,8 +47,11 @@ def find_latest_power_log(log_root: Union[str, Path]) -> Optional[Path]:
     if session_dir is None:
         return None
 
-    power_log = session_dir / "Power.log"
-    if not power_log.is_file():
+    try:
+        power_log = session_dir / "Power.log"
+        if not power_log.is_file():
+            return None
+    except OSError:
         return None
 
     return power_log

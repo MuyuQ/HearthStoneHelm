@@ -21,6 +21,13 @@ export interface LogEntry {
   is_phase?: boolean;
 }
 
+export interface LogPage<T> {
+  seq: number;
+  stream_id?: string;
+  lines: T[];
+  has_more?: boolean;
+}
+
 export interface ConcedeConfig {
   enabled: boolean;
   threshold: number;
@@ -168,6 +175,10 @@ export interface StatusSnapshot {
   wins: number;
   concede_count: number;
   win_rate: number;
+  total_games?: number;
+  total_wins?: number;
+  total_concede_count?: number;
+  total_win_rate?: number;
   game_elapsed_sec: number;
   schedule_start: string | null;
   schedule_end: string | null;
@@ -223,6 +234,430 @@ export interface StatusSnapshot {
   theme_mode?: ThemeMode | null;
   live_services?: LiveServiceItem[];
   permissions?: MacPermissionsState;
+  training_running?: boolean;
+  active_inference_model?: ActiveInferenceModelBrief | null;
+}
+
+export interface ActiveInferenceModelBrief {
+  id: string;
+  display_name: string;
+  source: 'official' | 'trained' | 'imported' | 'restored' | string;
+  source_label: string;
+  filename: string;
+  location_display: string;
+}
+
+export interface TrainingHardwareInfo {
+  cpu_brand: string;
+  ram_gb: number;
+  hardware_label: string;
+  torch_ok: boolean;
+  torch_version: string;
+  device: 'mps' | 'cuda' | 'cpu' | string;
+  gpu_name: string;
+  device_badge: string;
+  start_button_device: string;
+}
+
+export interface TrainingEnvComponent {
+  key: string;
+  label: string;
+  ready: boolean;
+  detail: string;
+}
+
+export interface TrainingEnvironmentOverview {
+  ready: boolean;
+  online_ready: boolean;
+  offline_ready: boolean;
+  hardware: TrainingHardwareInfo;
+  components: TrainingEnvComponent[];
+  missing: string[];
+  missing_labels: string[];
+  summary: string;
+}
+
+export interface BuiltinDeckItem {
+  name: string;
+  code: string;
+  hero_class: string;
+  hero_class_zh: string;
+  format_code: number;
+  format_zh: string;
+  total_cards: number;
+  unique_cards: number;
+}
+
+export interface DeckCardRow {
+  id: string;
+  dbf_id: number;
+  name: string;
+  cost: number;
+  count: number;
+  rarity: string;
+  type: string;
+  card_class: string;
+  owner_id?: string;
+  owner_name?: string;
+}
+
+export interface DecodedDeckDetail {
+  ok?: boolean;
+  name: string;
+  code: string;
+  raw_code?: string;
+  hero_class: string;
+  hero_class_zh: string;
+  format_code: number;
+  format_zh: string;
+  total_cards: number;
+  unique_cards: number;
+  cards: DeckCardRow[];
+  sideboards: DeckCardRow[];
+  simulator_verified?: boolean;
+  error?: string;
+}
+
+export interface DeckValidationResponse {
+  ok: boolean;
+  error?: string;
+  summary?: string;
+  simulator_checked: boolean;
+  simulator_note?: string;
+  decks: DecodedDeckDetail[];
+}
+
+export interface TrainingPlanRecommendation {
+  mode: 'online' | 'offline';
+  device: string;
+  budget_minutes: number;
+  games_per_round: number;
+  seeds_per_round: number;
+  rounds: number;
+  total_games: number;
+  min_games_per_round: number;
+  estimated_minutes: number;
+  exceeds_budget: boolean;
+  calibrated: boolean;
+  sec_per_game: number;
+}
+
+export interface TrainingLogLine {
+  seq: number;
+  ts: number;
+  time_str: string;
+  tag: string;
+  message: string;
+}
+
+export interface TrainingRoundMetric {
+  round: number;
+  games: number;
+  steps?: number;
+  policy_steps: number;
+  pg_loss: number;
+  vf_loss: number;
+  entropy: number;
+  lr: number;
+  sim_seconds?: number;
+  round_seconds: number;
+  sec_per_game?: number;
+}
+
+export interface TrainingJobStatus {
+  status: 'idle' | 'running' | 'paused' | 'completed' | 'stopped' | 'failed';
+  run_id: string;
+  model_id: string;
+  model_name: string;
+  mode: 'online' | 'offline';
+  device: string;
+  round: number;
+  total_rounds: number;
+  completed_rounds: number;
+  percent: number;
+  stage: number;
+  stage_label: string;
+  games_done: number;
+  games_target: number;
+  total_games: number;
+  current_text: string;
+  budget_minutes: number;
+  started_at: number | null;
+  finished_at: number | null;
+  paused_at?: number | null;
+  elapsed_sec: number;
+  pause_requested?: boolean;
+  can_resume?: boolean;
+  stopped_by_budget: boolean;
+  stopped_by_user: boolean;
+  saved_checkpoint: string;
+  saved_checkpoint_display: string;
+  primary_deck_label: string;
+  opponent_label: string;
+  start_model_id: string;
+  error: string;
+  metrics_history: TrainingRoundMetric[];
+  logs: TrainingLogLine[];
+}
+
+export interface PairedSeatStats {
+  before_wins: number;
+  before_games: number;
+  before_winrate: number;
+  after_wins: number;
+  after_games: number;
+  after_winrate: number;
+}
+
+export interface PairedMatchupStats {
+  deck: string;
+  games: number;
+  before_wins: number;
+  after_wins: number;
+}
+
+export interface EvaluationModelDetails {
+  draws: number;
+  losses: number;
+  errors: number;
+  missing: number;
+  avg_decision_ms: number | null;
+  avg_turns: number | null;
+}
+
+export interface PairedEvaluationReport {
+  eval_id: string;
+  created_at: number;
+  before_model_id: string;
+  before_model_name: string;
+  after_model_id: string;
+  after_model_name: string;
+  scope: 'run' | 'pool' | string;
+  scope_label: string;
+  primary_deck_label: string;
+  opponent_label: string;
+  games_per_model: number;
+  valid_games: number;
+  before_wins: number;
+  after_wins: number;
+  before_winrate: number;
+  after_winrate: number;
+  delta_pp: number;
+  verdict: 'improved' | 'regressed' | 'inconclusive';
+  verdict_label: string;
+  mcnemar_p: number;
+  before_ci95: [number | null, number | null];
+  after_ci95: [number | null, number | null];
+  first_player: PairedSeatStats;
+  second_player: PairedSeatStats;
+  flipped_l_to_w: number;
+  flipped_w_to_l: number;
+  both_win: number;
+  both_lose: number;
+  avg_decision_ms: number;
+  elapsed_sec: number;
+  device: string;
+  first_seed?: number;
+  details?: {
+    before: EvaluationModelDetails;
+    after: EvaluationModelDetails;
+    valid_seeds: number;
+    mirrored_seeds: number;
+    delta_ci95: [number, number] | null;
+    by_primary: PairedMatchupStats[];
+    by_opponent: PairedMatchupStats[];
+  };
+}
+
+export interface TrainingCurveRound {
+  round: number;
+  model_id: string | null;
+  games: number | null;
+  cumulative_games: number | null;
+  benchmark: PairedEvaluationReport | null;
+  deep_benchmark?: PairedEvaluationReport | null;
+}
+
+export interface TrainingCurveMetricPoint extends TrainingRoundMetric {
+  cumulative_games?: number | null;
+}
+
+export interface TrainingLearningCurve {
+  run_model_id: string;
+  baseline_id: string;
+  baseline_name: string;
+  has_matchups: boolean;
+  can_benchmark: boolean;
+  games_per_model: number;
+  rounds: TrainingCurveRound[];
+  metrics_history?: TrainingCurveMetricPoint[];
+  sample_rounds?: number[];
+  pending_sample_rounds?: number[];
+}
+
+export interface EvaluationBatchStatus {
+  run_model_id: string;
+  total: number;
+  completed: number;
+  current_round: number;
+  rounds: number[];
+}
+
+export interface EvaluationJobStatus {
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'failed';
+  eval_id: string;
+  before_model_id: string;
+  after_model_id: string;
+  scope: 'run' | 'pool' | string;
+  games_per_model: number;
+  games_done: number;
+  games_total: number;
+  percent: number;
+  stage_text: string;
+  started_at: number | null;
+  finished_at: number | null;
+  error: string;
+  report: PairedEvaluationReport | null;
+  batch?: EvaluationBatchStatus | null;
+}
+
+export interface ManagedModelItem {
+  id: string;
+  display_name: string;
+  source: 'official' | 'trained' | 'imported' | 'restored' | string;
+  source_label: string;
+  recommended: boolean;
+  is_active_inference: boolean;
+  checkpoint_path: string;
+  location_display: string;
+  filename: string;
+  size_bytes: number;
+  size_mb: number;
+  created_at: number;
+  primary_deck_label: string;
+  opponent_label: string;
+  rounds: number;
+  planned_rounds?: number;
+  total_games: number;
+  start_model_id: string;
+  has_run_backup: boolean;
+  run_id?: string;
+  can_resume?: boolean;
+  resume_status?: string;
+  has_saved_eval: boolean;
+  eval_report: PairedEvaluationReport | null;
+}
+
+export interface TrainingJobEvalSummary {
+  eval_id: string;
+  before_winrate: number | null;
+  after_winrate: number | null;
+  delta_pp: number | null;
+  verdict: 'improved' | 'regressed' | 'inconclusive' | string;
+  verdict_label: string;
+  valid_games: number;
+}
+
+export interface TrainingJobSummary {
+  run_id: string;
+  model_id: string;
+  display_name: string;
+  source: string;
+  status: 'running' | 'paused' | 'completed' | 'stopped' | 'failed' | string;
+  status_label: string;
+  pause_requested?: boolean;
+  is_live_run: boolean;
+  mode: 'online' | 'offline' | string;
+  mode_label: string;
+  device: string;
+  created_at: number;
+  updated_at: number;
+  elapsed_sec: number;
+  budget_minutes: number;
+  round: number;
+  completed_rounds: number;
+  total_rounds: number;
+  games_per_round: number;
+  total_games: number;
+  percent: number;
+  stage_label: string;
+  current_text: string;
+  start_model_id: string;
+  start_model_name: string;
+  deck_source: 'builtin' | 'custom' | string;
+  builtin_target: string;
+  primary_deck: string;
+  primary_deck_label: string;
+  custom_deck_code: string;
+  opponent_mode: 'auto' | 'builtin' | 'paste' | string;
+  opponent_builtin_names: string[];
+  opponent_paste_codes: string;
+  opponent_label: string;
+  rollout_dir: string;
+  lr: number;
+  rollout_k: number;
+  update_epochs: number;
+  latest_metrics: Record<string, number> | null;
+  can_resume: boolean;
+  has_model: boolean;
+  has_logs: boolean;
+  is_active_inference: boolean;
+  eval_summary: TrainingJobEvalSummary | null;
+  error: string;
+}
+
+export interface EvaluationJobSummary {
+  eval_id: string;
+  status: 'running' | 'completed' | 'stopped' | 'failed' | string;
+  status_label: string;
+  is_live_eval: boolean;
+  created_at: number;
+  before_model_id: string;
+  before_model_name: string;
+  after_model_id: string;
+  after_model_name: string;
+  scope: 'run' | 'pool' | string;
+  scope_label: string;
+  primary_deck_label: string;
+  opponent_label: string;
+  games_per_model: number;
+  games_done: number;
+  games_total: number;
+  percent: number;
+  stage_text: string;
+  device: string;
+  first_seed: number;
+  rollout_k: number;
+  elapsed_sec: number;
+  has_report: boolean;
+  valid_games: number;
+  before_wins: number;
+  after_wins: number;
+  before_winrate: number | null;
+  after_winrate: number | null;
+  delta_pp: number | null;
+  verdict: 'improved' | 'regressed' | 'inconclusive' | '' | string;
+  verdict_label: string;
+  mcnemar_p: number | null;
+  flipped_l_to_w: number;
+  flipped_w_to_l: number;
+  first_player: PairedSeatStats | null;
+  second_player: PairedSeatStats | null;
+  avg_decision_ms: number | null;
+  error: string;
+}
+
+export interface TrainingOverviewResponse {
+  ok: boolean;
+  environment: TrainingEnvironmentOverview;
+  builtin_decks: BuiltinDeckItem[];
+  models: ManagedModelItem[];
+  jobs?: TrainingJobSummary[];
+  eval_jobs?: EvaluationJobSummary[];
+  active_inference_model: ManagedModelItem | null;
+  training: TrainingJobStatus;
+  evaluation: EvaluationJobStatus;
+  default_plan: TrainingPlanRecommendation;
 }
 
 export interface RegionsPreviewResponse {
