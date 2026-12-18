@@ -226,6 +226,12 @@ export interface StatusSnapshot {
     port: number;
     exe_path: string;
   };
+  box_context?: {
+    connected: boolean;
+    win_rate?: number | null;
+    deck_name?: string;
+    my_btag?: string;
+  } | null;
   config: { name: string; log_root: string };
   last_error: string | null;
   last_summary: string | null;

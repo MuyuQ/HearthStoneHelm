@@ -42,11 +42,13 @@ test('read-only choices come from live advice even with an empty log buffer', ()
   assert.equal(matchView({ ...advisor, in_game: false }, []), null);
 });
 
-test('box DOM and OCR modes populate overlay recommendations, deck labels, and dock right', () => {
+test('box DOM and OCR modes populate overlay recommendations, deck labels, win rate, and dock right', () => {
   const boxDomStatus = {
     ...status,
     strategy: { key: 'hsbox' },
     box_dom: { enabled: true },
+    box_context: { connected: true, win_rate: 57.75 },
+    concede_detect: { enabled: false, threshold: 20, rounds: 3, rate: null, streak: 0, checked_turn: null, triggered: false },
   };
   const boxLogs = [
     log('[推荐] 打出2号位随从「机械跃迁者」'),
@@ -57,12 +59,25 @@ test('box DOM and OCR modes populate overlay recommendations, deck labels, and d
   assert.equal(domView.deck, '盒子 DOM');
   assert.equal(domView.dockRight, true);
   assert.deepEqual(domView.plan.steps, ['打出2号位随从「机械跃迁者」']);
+  assert.equal(domView.plan.winProb, 57.75);
   assert.equal(domView.operations.length, 1);
   assert.equal(domView.operations[0].result, '成功');
 
-  const boxOcrStatus = { ...boxDomStatus, box_dom: { enabled: false } };
+  const opponentDomView = matchView(
+    { ...boxDomStatus, match: { ...boxDomStatus.match, our_turn: false } },
+    boxLogs,
+  );
+  assert.equal(opponentDomView.plan.winProb, null);
+
+  const boxOcrStatus = {
+    ...boxDomStatus,
+    box_dom: { enabled: false },
+    box_context: { connected: false, win_rate: null },
+    concede_detect: { enabled: true, threshold: 20, rounds: 3, rate: 43.2, streak: 0, checked_turn: 15, triggered: false },
+  };
   const ocrView = matchView(boxOcrStatus, [log('[推荐] 原文：结束回合')]);
   assert.equal(ocrView.deck, '盒子 OCR');
   assert.equal(ocrView.dockRight, true);
   assert.deepEqual(ocrView.plan.steps, ['结束回合']);
+  assert.equal(ocrView.plan.winProb, 43.2);
 });

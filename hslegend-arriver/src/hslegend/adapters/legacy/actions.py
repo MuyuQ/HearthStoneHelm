@@ -39,6 +39,7 @@ class TradeCardAction:
     cardtype: str
     hand_entity_id: Optional[str] = None
     turn_number: Optional[int] = None
+    verb: str = "交易"
 
 
 @dataclass(frozen=True)

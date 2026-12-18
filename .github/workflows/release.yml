@@ -284,32 +284,31 @@ jobs:
       - name: Prepare Release Notes & Unified Checksums
         id: notes
         shell: bash
+        env:
+          TAG: ${{ needs.build-macos.outputs.release_tag }}
+          VER: ${{ needs.build-macos.outputs.app_version }}
+          SIGNED: ${{ needs.build-macos.outputs.signed_mode }}
         run: |
-          TAG="${{ needs.build-macos.outputs.release_tag }}"
-          VER="${{ needs.build-macos.outputs.app_version }}"
-          SIGNED="${{ needs.build-macos.outputs.signed_mode }}"
-
           cat release-assets/mac/SHA256SUMS.txt release-assets/win/SHA256SUMS.txt > release-assets/SHA256SUMS.txt
-          SHA_BLOCK="$(cat release-assets/SHA256SUMS.txt)"
 
-          cat <<EOF > release_notes.md
-          ## HearthStoneHelm · 炉石星舵 ${TAG}
+          cat <<'EOF' > release_notes.template.md
+          ## HearthStoneHelm · 炉石星舵 __TAG__
 
           面向 **macOS Apple Silicon（`arm64`）** 与 **Windows 10 / 11（`x64`）** 双端的《炉石传说》决策与智能自动化桌面客户端（**双端标准天梯实机验证通过**，支持全自动挂机、只读 AI 提示浮窗与拟人化交互）。
 
           ### 安装说明 · Windows 10 / 11（x64）
-          1. 下载 **`HearthStoneHelm-Setup-${VER}-win-x64.exe`**（标准安装包）或 **`HearthStoneHelm-Portable-${VER}-win-x64.exe`**（绿色便携版）；
+          1. 下载 **`HearthStoneHelm-Setup-__VER__-win-x64.exe`**（标准安装包）或 **`HearthStoneHelm-Portable-__VER__-win-x64.exe`**（绿色便携版）；
           2. 安装包与便携版均已内嵌 **`requireAdministrator`** 提权清单，双击运行后在 UAC 弹窗点击「是」即自动以管理员身份启动（确保鼠标点击、全局急停 `Ctrl + Q` 与一键拉起炉石盒子可用）；
           3. 在 **作战中枢** 可自由切换三种决策模式：**HearthPilot 本地模型**、**盒子 DOM（9222 直读）**、**盒子 OCR**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
 
           ### 安装说明 · macOS Apple Silicon（arm64）
-          1. 下载 **`HearthStoneHelm-${VER}-arm64.dmg`**（或 `HearthStoneHelm-${VER}-arm64-mac.zip`）；
+          1. 下载 **`HearthStoneHelm-__VER__-arm64.dmg`**（或 `HearthStoneHelm-__VER__-arm64-mac.zip`）；
           2. 将 **`HearthStoneHelm.app`** 拖入 `/Applications` 并启动；
           3. 首次启动会自动弹出 **3 步新手引导**：依次完成 macOS 辅助功能 / 屏幕录制授权与依赖一键下载（支持清华 TUNA / 中科大 USTC / 官方源），内置 PyTorch Metal MPS 加速。
           EOF
 
           if [ "$SIGNED" = "adhoc" ]; then
-            cat <<'EOF' >> release_notes.md
+            cat <<'EOF' >> release_notes.template.md
 
           > **macOS 首次打开提示（Ad-Hoc 签名版本）**：若 macOS 提示“无法验证开发者”或“应用已损坏”，在终端执行一次以下命令解除隔离标记即可正常打开：
           > ```bash
@@ -318,13 +317,26 @@ jobs:
           EOF
           fi
 
-          cat <<EOF >> release_notes.md
+          cat <<'EOF' >> release_notes.template.md
 
           ### SHA-256 Checksums
-          \`\`\`text
-          ${SHA_BLOCK}
-          \`\`\`
+          ```text
+          __SHA_BLOCK__
+          ```
           EOF
+
+          python3 -c '
+          import os, pathlib
+          tpl = pathlib.Path("release_notes.template.md").read_text(encoding="utf-8")
+          sha = pathlib.Path("release-assets/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          out = (
+              tpl.replace("__TAG__", os.environ["TAG"])
+              .replace("__VER__", os.environ["VER"])
+              .replace("__SHA_BLOCK__", sha)
+          )
+          pathlib.Path("release_notes.md").write_text(out, encoding="utf-8")
+          '
+          cat release_notes.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

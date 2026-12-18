@@ -1158,19 +1158,20 @@ class ManualController:
             return self._reject("没有可用的鼠标执行器。")
 
         if isinstance(action, TradeCardAction):
+            verb = str(getattr(action, "verb", "交易") or "交易")
             if not 0 <= action.hand_index < len(state.my_hand_cards):
-                return self._reject("手牌位置已经失效，未执行交易。")
+                return self._reject(f"手牌位置已经失效，未执行{verb}。")
             selected = state.my_hand_cards[action.hand_index]
             if (selected.card_id != action.card_id
                     or selected.cardtype != action.cardtype):
-                return self._reject("手牌内容已经变化，未执行交易。")
+                return self._reject(f"手牌内容已经变化，未执行{verb}。")
             if (action.hand_entity_id is not None
                     and getattr(selected, "entity_id", None)
                     != action.hand_entity_id):
-                return self._reject("手牌对象已经变化，未执行交易。")
+                return self._reject(f"手牌对象已经变化，未执行{verb}。")
             self.executor.trade_card(
                 action.hand_index, len(state.my_hand_cards))
-            return ActionExecutionResult(True, f"已交易手牌：{selected.name}")
+            return ActionExecutionResult(True, f"已{verb}手牌：{selected.name}")
 
         if isinstance(action, PlayCardAction):
             if not 0 <= action.hand_index < len(state.my_hand_cards):

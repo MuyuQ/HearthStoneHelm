@@ -228,7 +228,8 @@ def describe_adapted(adapted, proposed=None, state=None):
     if isinstance(manual, LaunchStarshipAction):
         return "发射星舰"
     if isinstance(manual, TradeCardAction):
-        return f"交易{manual.hand_index + 1}号位手牌"
+        verb = str(getattr(manual, "verb", "交易") or "交易")
+        return f"{verb}{manual.hand_index + 1}号位手牌"
     if isinstance(manual, TimelineAction):
         return "回溯" if manual.choice == "undo" else "维持"
     if isinstance(manual, RefreshAction):
@@ -1114,8 +1115,6 @@ def _adapt_trade_card(proposed, state):
         raise RecommendationStateError("hand_slot_out_of_range")
     card = state.my_hand_cards[index]
     entity_id = getattr(card, "entity_id", None)
-    manual = TradeCardAction(
-        index, card.card_id, card.cardtype, hand_entity_id=entity_id)
     # 预备（卡面含「预备」）把卡牌拖进牌库后马上回到手牌，「手牌离开」永远
     # 不成立——按旧判定会误报 result_not_confirmed 然后重试。预备会消耗全部
     # 剩余法力，改用「法力/手牌变动」判定；交易仍走「手牌离开」。
@@ -1123,6 +1122,13 @@ def _adapt_trade_card(proposed, state):
         str(getattr(proposed, "normalized_instruction", "") or "")
         .startswith("预备")
         or "预备" in card_text(card.card_id)
+    )
+    manual = TradeCardAction(
+        index,
+        card.card_id,
+        card.cardtype,
+        hand_entity_id=entity_id,
+        verb="预备" if is_tempt else "交易",
     )
     postcondition = "tempt_mana_spent" if is_tempt else "hand_card_left"
     return AdaptedAction(manual, entity_id, None, postcondition)

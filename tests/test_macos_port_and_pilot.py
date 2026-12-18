@@ -1702,6 +1702,77 @@ def test_load_config_autofills_and_persists_default_log_root_and_battletag(tmp_p
         web_ui.CONFIG_PATH = orig_cfg_path
 
 
+def test_prepare_action_displays_prepare_instead_of_trade():
+    from hslegend.adapters.legacy.recommendation import adapt_action, describe_adapted
+
+    prepare_card = SimpleNamespace(
+        entity_id="901",
+        card_id="TOY_000_PREPARE_TEST",
+        cardtype="MINION",
+        name="时光预备随从",
+        cost=2,
+    )
+    trade_card = SimpleNamespace(
+        entity_id="902",
+        card_id="SW_000_TRADE_TEST",
+        cardtype="SPELL",
+        name="可交易法术",
+        cost=1,
+    )
+    state = SimpleNamespace(
+        is_my_turn=True,
+        game_num_turns_in_play=5,
+        my_hand_cards=[prepare_card, trade_card],
+    )
+
+    prep_proposed = ProposedAction(
+        action_id="prep-1",
+        frame_id="frame-1",
+        created_at=1.0,
+        turn_number=5,
+        log_revision=1,
+        action=ActionKind.TRADE_CARD,
+        source=SlotRef("hand_slot", index=1),
+        raw_instruction="预备「时光预备随从」",
+        normalized_instruction="预备「时光预备随从」",
+        source_name="时光预备随从",
+        entity_id="901",
+    )
+    trade_proposed = ProposedAction(
+        action_id="trade-1",
+        frame_id="frame-2",
+        created_at=1.0,
+        turn_number=5,
+        log_revision=1,
+        action=ActionKind.TRADE_CARD,
+        source=SlotRef("hand_slot", index=2),
+        raw_instruction="交易「可交易法术」",
+        normalized_instruction="交易「可交易法术」",
+        source_name="可交易法术",
+        entity_id="902",
+    )
+
+    click_stub = RecordingClickStub()
+    op = OperationLayer(click_module=click_stub, sleep_func=lambda _s: None)
+
+    prep_adapted = adapt_action(prep_proposed, state)
+    assert prep_adapted.postcondition == "tempt_mana_spent"
+    assert describe_adapted(prep_adapted, prep_proposed, state) == "预备1号位手牌"
+    prep_out = op.execute_proposed(prep_proposed, state)
+    assert prep_out.executed is True
+    assert "预备1号位手牌" in prep_out.adapted.description
+    assert prep_out.execution.message == "已预备手牌：时光预备随从"
+
+    trade_adapted = adapt_action(trade_proposed, state)
+    assert trade_adapted.postcondition == "hand_card_left"
+    assert describe_adapted(trade_adapted, trade_proposed, state) == "交易2号位手牌"
+    trade_out = op.execute_proposed(trade_proposed, state)
+    assert trade_out.executed is True
+    assert "交易2号位手牌" in trade_out.adapted.description
+    assert trade_out.execution.message == "已交易手牌：可交易法术"
+
+
+
 
 
 

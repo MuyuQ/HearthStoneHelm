@@ -38,8 +38,10 @@ export function parseLatestStrategy(
     const isBoxRecommendation = allowBoxFallback && line.includes('[推荐]') && !isPilotStrategy;
     if (!isPilotStrategy && !isBoxRecommendation) continue;
     if (isBoxRecommendation) {
+      const prob = line.match(/(?:AI)?(?:预估)?胜率\s*[:：]?\s*([\d.]+)%/);
       const boxBody = line.replace(/^.*?\[推荐\]\s*/, '').replace(/^原文[：:]\s*/, '').trim();
       if (!boxBody) continue;
+      plan.winProb = prob ? Number(prob[1]) : null;
       plan.timestamp = timeOf(logs[i]);
       plan.steps = [boxBody];
       break;
@@ -83,7 +85,7 @@ function operationRows(logs: LogEntry[], options?: { isBoxMode?: boolean }) {
       else if (line.includes('拉黑跳过')) last.result = '已跳过';
       else if (line.includes('未确认')) last.result = '未确认';
       else if (line.includes('执行结果：')) {
-        if (isBoxMode && /执行结果：已(?:执行|选择|请求|使用|攻击|结束|点击|提交|交易)/.test(line)) {
+        if (isBoxMode && /执行结果：已(?:执行|选择|请求|使用|攻击|结束|点击|提交|交易|预备)/.test(line)) {
           last.result = '成功';
         } else {
           last.result = '待确认';
@@ -110,6 +112,19 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
     );
   }
   if (opponent || (match.turn && plan.turn && plan.turn !== match.turn)) plan = parseLatestStrategy([]);
+  if (isBoxMode && !opponent && plan.winProb == null) {
+    const domWinRate = status.box_context?.connected !== false ? status.box_context?.win_rate : null;
+    const concedeWinRate = status.concede_detect?.rate;
+    const fallbackWinRate =
+      typeof domWinRate === 'number' && Number.isFinite(domWinRate) && domWinRate >= 0 && domWinRate <= 100
+        ? domWinRate
+        : typeof concedeWinRate === 'number' && Number.isFinite(concedeWinRate) && concedeWinRate >= 0 && concedeWinRate <= 100
+          ? concedeWinRate
+          : null;
+    if (fallbackWinRate !== null) {
+      plan = { ...plan, winProb: fallbackWinRate };
+    }
+  }
   const events: { time: string; text: string }[] = [];
   for (const entry of current) {
     const line = textOf(entry);
