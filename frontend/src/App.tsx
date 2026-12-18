@@ -454,7 +454,7 @@ function InnerShell({
       </header>
 
       {/* Scrollable Main Content Viewport (starts below fixed 56px topbar so Windows scrollbar never overlaps titleBarOverlay close button) */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+      <div className="hs-main-scroll">
         <main className="hs-main-container" style={{ width: '100%' }}>
           {showInitPage ? (
             <InitializationPage
