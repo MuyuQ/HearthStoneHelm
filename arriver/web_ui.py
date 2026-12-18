@@ -250,7 +250,7 @@ else:
     FRONTEND_DIST_DIR = REPO_ROOT / "frontend" / "dist"
 CONFIG_PATH = ROOT / "ui_config.json"
 # CLI / agent 用来定位控制台的端口文件：监听端口被占用时会自动顺延
-# （8765→8785），写下来比让调用方猜端口/扫端口可靠（消费方见 hsctl.py）。
+# 全部失败时由系统分配端口，写下来比让调用方猜端口/扫端口可靠（消费方见 hsctl.py）。
 PORT_FILE = ROOT / "log" / "ui_port.txt"
 _SERVER_STARTED_AT = time.time()
 # 站点/端口/日志缓冲来自 config.py（可通过环境变量覆盖，见 HS_HOST/HS_PORT/HS_LOG_BUFFER_SIZE）。
@@ -7821,10 +7821,10 @@ def _install_console_ctrl_handler() -> bool:
         return False
 
 
-def _write_port_file(port: int) -> None:
+def _write_port_file(port: int) -> bool:
     """把实际监听端口写给 CLI / agent（原子替换，读到的永远是一份完整 JSON）。
 
-    端口会因为占用而顺延（BASE_PORT..BASE_PORT+19），所以消费方不该硬编码 8765。
+    端口会因为占用而顺延或由系统分配，所以消费方不该硬编码 8765。
     `token` 供自停接口校验，`executable` 供 `hsctl doctor` 判断"控制台是不是跑在
     错误的解释器上"。
     """
@@ -7842,9 +7842,10 @@ def _write_port_file(port: int) -> None:
         tmp = PORT_FILE.with_name(PORT_FILE.name + ".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf8")
         os.replace(tmp, PORT_FILE)
+        return True
     except Exception as exc:
-        # 写不了不影响控制台本身，只是 CLI 要退化成扫端口。
-        print(f"[WARN] [port] 端口文件写入失败（CLI 将扫描端口）：{type(exc).__name__}: {exc}")
+        print(f"[port] 端口文件写入失败：{PORT_FILE}：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return False
 
 
 def _clear_port_file() -> None:
@@ -7979,17 +7980,26 @@ def main():
 
     server = None
     port = None
-    for port in range(BASE_PORT, BASE_PORT + 20):
+    for port in (*range(BASE_PORT, BASE_PORT + 20), 0):
         try:
             server = _ControlServer((HOST, port), Handler)
             break
         except OSError:
             continue
     if server is None:
-        print("无法绑定端口，请检查 8765-8785 是否被占用。")
+        print("无法绑定本地端口，系统自动分配端口也失败了。")
         sys.exit(1)
+    os_assigned = port == 0
+    port = server.server_port
+    if not _write_port_file(port):
+        if os_assigned:
+            server.server_close()
+            print(f"[ERROR] [port] 无法记录系统分配的端口 {port}，后台启动失败。", file=sys.stderr)
+            sys.exit(1)
+        print("[WARN] [port] CLI 将扫描候选端口。", file=sys.stderr)
     threading.Thread(target=server.serve_forever, name="hs-web", daemon=True).start()
-    _write_port_file(port)
+    suffix = "（系统自动分配）" if os_assigned else ""
+    hs_logging.write_runtime_log(RUNTIME_LOG, "SYS", f"Web 控制台已启动，监听地址：http://{HOST}:{port}{suffix}")
 
     # 耗时/跨权限操作延后到端口绑定之后再后台执行，确保网页立即可访问。
     def _deferred_startup_work():
