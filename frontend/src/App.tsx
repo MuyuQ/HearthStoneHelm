@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   App as AntdApp,
   Button,
@@ -56,7 +57,7 @@ function InnerShell({
   onSyncServerTheme,
 }: {
   themeMode: ThemeMode;
-  setThemeMode: (m: ThemeMode) => void;
+  setThemeMode: (m: ThemeMode, fromMenu?: boolean) => void;
   resolvedDark: boolean;
   onSyncServerTheme: (m: ThemeMode | null | undefined) => void;
 }) {
@@ -369,6 +370,7 @@ function InnerShell({
 
           <Segmented
             size="small"
+            className="hs-theme-picker"
             value={themeMode}
             onChange={(v) => setThemeMode(v as ThemeMode)}
             options={[
@@ -377,7 +379,7 @@ function InnerShell({
                 label: (
                   <Tooltip title={`亮色模式（切换 ${themeShortcutLabel}）`}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Sun size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
+                      <Sun data-mode="light" size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
                     </span>
                   </Tooltip>
                 ),
@@ -387,7 +389,7 @@ function InnerShell({
                 label: (
                   <Tooltip title={`暗色模式（切换 ${themeShortcutLabel}）`}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Moon size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
+                      <Moon data-mode="dark" size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
                     </span>
                   </Tooltip>
                 ),
@@ -397,7 +399,7 @@ function InnerShell({
                 label: (
                   <Tooltip title="跟随系统外观">
                     <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Desktop size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
+                      <Desktop data-mode="system" size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
                     </span>
                   </Tooltip>
                 ),
@@ -591,13 +593,48 @@ export const App: React.FC = () => {
     return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
 
+  const activeTransition = useRef<ViewTransition | null>(null);
+  const changeAppearance = useCallback((update: () => void, origin?: DOMRect) => {
+    activeTransition.current?.skipTransition();
+    activeTransition.current = null;
+    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      update();
+      return;
+    }
+
+    const root = document.documentElement;
+    if (origin) {
+      const x = origin.left + origin.width / 2;
+      const y = origin.top + origin.height / 2;
+      const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+      root.style.setProperty('--hs-reveal-origin', `${x}px ${y}px`);
+      root.style.setProperty('--hs-reveal-radius', `${radius}px`);
+    }
+    root.classList.toggle('hs-theme-reveal', Boolean(origin));
+    const transition = document.startViewTransition(() => {
+      // A skipped transition can still invoke its update callback.
+      if (activeTransition.current === transition) flushSync(update);
+    });
+    activeTransition.current = transition;
+    void transition.finished.finally(() => {
+      if (activeTransition.current !== transition) return;
+      activeTransition.current = null;
+      root.classList.remove('hs-theme-reveal');
+      root.style.removeProperty('--hs-reveal-origin');
+      root.style.removeProperty('--hs-reveal-radius');
+    });
+  }, []);
+
   useEffect(() => {
     if (!window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    const handler = (e: MediaQueryListEvent) => {
+      if (themeMode === 'system') changeAppearance(() => setSystemPrefersDark(e.matches));
+      else setSystemPrefersDark(e.matches);
+    };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
-  }, []);
+  }, [themeMode, changeAppearance]);
 
   const resolvedDark = themeMode === 'system' ? systemPrefersDark : themeMode === 'dark';
 
@@ -622,11 +659,18 @@ export const App: React.FC = () => {
   );
 
   const setThemeMode = useCallback(
-    (next: ThemeMode) => {
+    (next: ThemeMode, fromMenu = false) => {
       userTouchedThemeRef.current = true;
-      persistThemeEverywhere(next, true);
+      const nextDark = next === 'system' ? systemPrefersDark : next === 'dark';
+      if (nextDark === resolvedDark) {
+        persistThemeEverywhere(next);
+        return;
+      }
+      const picker = document.querySelector('.hs-theme-picker');
+      const origin = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
+      changeAppearance(() => persistThemeEverywhere(next), origin?.getBoundingClientRect());
     },
-    [persistThemeEverywhere]
+    [changeAppearance, persistThemeEverywhere, resolvedDark, systemPrefersDark]
   );
 
   const handleSyncServerTheme = useCallback(
@@ -650,15 +694,20 @@ export const App: React.FC = () => {
     [persistThemeEverywhere, themeMode]
   );
 
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', resolvedDark ? 'dark' : 'light');
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('hs-theme-updating');
+    root.dataset.theme = resolvedDark ? 'dark' : 'light';
+    // Commit the palette before restoring component hover and focus transitions.
+    void root.offsetWidth;
+    root.classList.remove('hs-theme-updating');
     window.hsDesktop?.notifyThemeChanged?.(resolvedDark);
   }, [resolvedDark]);
 
   // Allow Electron native menu shortcut to toggle Light/Dark mode seamlessly
   useEffect(() => {
     const onMenuToggle = () => {
-      setThemeMode(resolvedDark ? 'light' : 'dark');
+      setThemeMode(resolvedDark ? 'light' : 'dark', true);
     };
     window.addEventListener('hs-toggle-theme', onMenuToggle);
     return () => window.removeEventListener('hs-toggle-theme', onMenuToggle);
