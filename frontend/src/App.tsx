@@ -594,9 +594,11 @@ export const App: React.FC = () => {
   });
 
   const activeTransition = useRef<ViewTransition | null>(null);
+  const pendingDark = useRef<boolean | null>(null);
   const systemReveal = useRef<{ origin: DOMRect; expires: number } | null>(null);
   const clearTransition = useCallback(() => {
     activeTransition.current = null;
+    pendingDark.current = null;
     const root = document.documentElement;
     root.classList.remove('hs-theme-reveal');
     root.style.removeProperty('--hs-reveal-origin');
@@ -609,10 +611,10 @@ export const App: React.FC = () => {
     clearTransition();
   }, [clearTransition]);
 
-  const changeAppearance = useCallback((update: () => void, origin?: DOMRect) => {
+  const changeAppearance = useCallback((dark: boolean, update: () => void, origin?: DOMRect) => {
     cancelTransition();
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      update();
+      flushSync(update);
       return;
     }
 
@@ -630,9 +632,18 @@ export const App: React.FC = () => {
       if (activeTransition.current === transition) flushSync(update);
     });
     activeTransition.current = transition;
-    void transition.finished.finally(() => {
-      if (activeTransition.current === transition) clearTransition();
+    pendingDark.current = dark;
+    void transition.ready.catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'AbortError' && activeTransition.current !== transition) {
+        return;
+      }
+      console.error('主题过渡准备失败', error);
     });
+    void transition.finished
+      .catch((error: unknown) => console.error('主题更新失败', error))
+      .finally(() => {
+        if (activeTransition.current === transition) clearTransition();
+      });
   }, [cancelTransition, clearTransition]);
 
   useLayoutEffect(() => {
@@ -646,7 +657,7 @@ export const App: React.FC = () => {
       const pending = systemReveal.current;
       systemReveal.current = null;
       const origin = pending && performance.now() < pending.expires ? pending.origin : undefined;
-      changeAppearance(() => setSystemPrefersDark(e.matches), origin);
+      changeAppearance(e.matches, () => setSystemPrefersDark(e.matches), origin);
     };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
@@ -691,7 +702,7 @@ export const App: React.FC = () => {
         persistThemeEverywhere(next);
         return;
       }
-      changeAppearance(() => persistThemeEverywhere(next), origin);
+      changeAppearance(nextDark, () => persistThemeEverywhere(next), origin);
     },
     [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark, systemPrefersDark]
   );
@@ -728,9 +739,10 @@ export const App: React.FC = () => {
   }, [resolvedDark]);
 
   // Allow Electron native menu shortcut to toggle Light/Dark mode seamlessly
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMenuToggle = () => {
-      setThemeMode(resolvedDark ? 'light' : 'dark', true);
+      const dark = pendingDark.current ?? resolvedDark;
+      setThemeMode(dark ? 'light' : 'dark', true);
     };
     window.addEventListener('hs-toggle-theme', onMenuToggle);
     return () => window.removeEventListener('hs-toggle-theme', onMenuToggle);
