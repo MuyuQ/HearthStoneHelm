@@ -12,7 +12,9 @@
     <img src="https://img.shields.io/badge/Engine-HearthPilot%20%2B%20Box%20DOM%2FOCR-ea580c" alt="HearthPilot + Box DOM/OCR" />
   </p>
   <p>
-    <a href="https://github.com/xingbofeng/HearthStoneHelm/releases/latest"><strong>⬇️ 下载最新版客户端（GitHub Releases）</strong></a>
+    <a href="https://github.com/xingbofeng/HearthStoneHelm/releases/latest"><strong>⬇️ 下载稳定版客户端</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/xingbofeng/HearthStoneHelm/releases"><strong>🧪 查看预览版（Pre-release）</strong></a>
   </p>
 </div>
 
@@ -459,16 +461,3 @@ pnpm --dir frontend run dev
 - 策略与模拟引擎层（`HearthPilot` / `FasterStone` / `SabberStone`）遵循 **GNU Affero General Public License v3.0 (`AGPL-3.0`)**；
 - 操作状态机基座（`HSArriver-Moyu` / `HSLegendArriver`）遵循 **GNU General Public License v3.0 (`GPL-3.0`)**；
 - 依据 `GPL-3.0` 与 `AGPL-3.0` 第 13 条（Section 13）组合兼容条款，本项目整体以 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 协议开源发布，并完整保留各上游项目的原始版权声明与许可证文件。
-
----
-
-## 交流群
-
-- **QQ 交流群**：`1108368659`（HSLegend 交流群）
-- **归属说明**：该群是上游项目 **[HSLegendArriver](https://gitee.com/donaldyip/hslegend-arriver)** 的社区交流群，**并非本项目作者个人建立的群**。群内聚集了许多对炉石 AI、离线模拟、神经搜索与工程自动化感兴趣的大佬和开源爱好者，本项目仅是在各位前辈成果基础上的一次抛砖引玉，欢迎大家进群共同交流探讨。
-
-<p align="left">
-  <img src="assets/hslegend_qq_group.jpg" alt="HSLegend交流群 QQ群 1108368659" width="240" />
-</p>
-
-> **免责声明**：本交流群与本项目均仅限技术研究、AI 博弈算法探讨与编程学习交流使用，严禁用于任何商业牟利或违反游戏规则与平台服务条款的用途。入群交流及使用任何开源代码所产生的一切行为与后果均由参与者及使用者自行承担，与该交流群群主/管理员、各上游作者及本项目维护者无关。

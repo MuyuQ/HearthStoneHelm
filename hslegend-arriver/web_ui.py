@@ -7211,18 +7211,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_cors_headers()
                 self.end_headers()
                 self.wfile.write(data)
-            elif path == "/web/qq_group.jpg":
-                img_path = WEB_DIR / "qq_group.jpg"
-                if not img_path.is_file():
-                    self.send_error(404, "Not Found")
-                    return
-                data = img_path.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/jpeg")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "max-age=3600")
-                self.end_headers()
-                self.wfile.write(data)
             elif path == "/api/status":
                 self._json(status_snapshot())
             elif path == "/api/version":

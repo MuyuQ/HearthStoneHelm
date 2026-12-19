@@ -1806,7 +1806,7 @@ function createWindowsTray() {
         click: () => navigateToMainTab('training'),
       },
       {
-        label: '关于与交流群',
+        label: '关于炉石星舵',
         click: () => navigateToMainTab('about'),
       },
       { type: 'separator' },
