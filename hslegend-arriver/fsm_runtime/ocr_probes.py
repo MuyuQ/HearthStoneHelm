@@ -155,10 +155,21 @@ def player_turn_ready(fsm, snapshot) -> bool:
         dom_hint = box_dom_text_hint(fsm)
         if dom_hint:
             seen = f"{seen}；{dom_hint}"
-        fsm._report_automation_diagnostic(
-            "waiting_turn_end_button",
-            f"[SYS] 尚未检测到「结束回合」（OCR 读到：{seen}），每 {interval:g}s 复查一次。",
-        )
+        # Throttle identical "waiting_turn_end_button" diagnostics within the same turn
+        # so 2s polling doesn't flood battle logs (log 1st, every 10th, or on text change).
+        prev_key = getattr(fsm, "_turn_end_log_key", None)
+        prev_seen = getattr(fsm, "_turn_end_log_seen", None)
+        count = int(getattr(fsm, "_turn_end_log_count", 0) or 0) + 1
+        if prev_key != probe_key or prev_seen != seen:
+            count = 1
+        fsm._turn_end_log_key = probe_key
+        fsm._turn_end_log_seen = seen
+        fsm._turn_end_log_count = count
+        if count == 1 or count % 10 == 0:
+            fsm._report_automation_diagnostic(
+                "waiting_turn_end_button",
+                f"[SYS] 尚未检测到「结束回合」（OCR 读到：{seen}），每 {interval:g}s 复查一次。",
+            )
         return False
     fsm.player_turn_ready_key = probe_key
     if turn is not None and int(turn) > 0:

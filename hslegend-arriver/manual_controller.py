@@ -1396,7 +1396,7 @@ class ManualController:
                 # 做完了，会一直烧到回合结束。
                 return self._reject("技能目标已经不存在，未执行操作。")
             name = action.choice_name or "技能"
-            detail = f"已发动技能：{name}（{action.choice_index + 1}号位）"
+            detail = f"已发动技能：{name}（第{action.choice_index + 1}个选项）"
             if action.target is not None:
                 detail += f"，{self._target_label(action.target)}"
             self.executor.use_ability(

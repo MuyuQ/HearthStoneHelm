@@ -608,7 +608,7 @@ def initialize_recommendation_automation():
         post_action_delay=_eff_post_delay,
         hand_animation_delay=HandAnimationDelay(seconds_per_card=0.45),
         unconfirmed_retry_delay=_eff_retry_delay,
-        pending_timeout=1.6,
+        pending_timeout=3.0,
         draw_extra_delay_per_card=_eff_draw_delay,
         post_action_pause=_human_like_post_action_pause,
         stopped=shutdown_event.is_set,
@@ -1548,6 +1548,10 @@ def MatchingAction():
         loop_count += 1
         if loop_count >= 60:
             warn_print("Time out in Matching Opponent")
+            try:
+                click.run_hearthstone_action(click.commit_error_report)
+            except Exception:
+                pass
             return FSM_ERROR
 
 
@@ -3264,15 +3268,29 @@ def _try_click_offline_reconnect() -> bool:
     return False
 
 
+_ERROR_RECOVERY_STREAK = 0
+
+
 def HandleErrorAction():
+    global _ERROR_RECOVERY_STREAK
     print_out()
 
     if not get_screen.test_hs_available():
+        _ERROR_RECOVERY_STREAK = 0
         return FSM_LEAVE_HS
     if _try_click_offline_reconnect():
+        _ERROR_RECOVERY_STREAK = 0
         time.sleep(3.5)
     else:
+        _ERROR_RECOVERY_STREAK += 1
         manual_controller.output("状态暂不可确认，等待后重新检测。")
+        if _ERROR_RECOVERY_STREAK >= 12:
+            error_print(
+                f"连续 {_ERROR_RECOVERY_STREAK} 次无法识别游戏界面（可能匹配卡死或存在未知弹窗），"
+                "停止无意义重试，请检查《炉石传说》客户端状态。"
+            )
+            _ERROR_RECOVERY_STREAK = 0
+            return FSM_MAIN_MENU
     _maybe_guard_memory()
     time.sleep(STATE_CHECK_INTERVAL)
     try:
@@ -3280,6 +3298,8 @@ def HandleErrorAction():
     except Exception:
         pass
     state = get_screen.get_state()
+    if state != FSM_ERROR:
+        _ERROR_RECOVERY_STREAK = 0
     if state == FSM_BATTLING and (log_state.game_entity_id == 0 or log_state.is_end):
         # 日志已明确不在对局中：画面不匹配主界面/选牌说明被弹窗遮挡，交给 MainMenu (battle_entry) 清弹窗/重连
         return FSM_MAIN_MENU

@@ -200,6 +200,9 @@ class RecommendationFlow:
         # 本次 run_player_turn_step 入口读到的日志 revision：状态类重试
         # （revision_changed/turn_changed/…）要用来判断日志有没有前进。
         self._last_revision = None
+        # BUG-02 guard: lock the exact entity executed for a box slot instruction so
+        # left-shifted cards cannot trigger a second play while the Box UI hasn't updated.
+        self._locked_box_slot: tuple[int, str, str | None] | None = None
         # ------------------------------------------------------------ 决策源
         # box_ai=True：现有 OCR 路径；False：本地卡组策略（planner）。
         # planner 缺失时强制回退盒子，避免“选了本地却没有搜索器”把流程带崩。
@@ -416,6 +419,10 @@ class RecommendationFlow:
                     for line in raw_text.splitlines():
                         if line.strip():
                             print(f"[推荐] 原文：{line.strip()}")
+            if self._locked_box_slot is not None and (
+                proposed.turn_number, proposed.normalized_instruction
+            ) != self._locked_box_slot[:2]:
+                self._locked_box_slot = None
             if proposed.action == ActionKind.MULLIGAN:
                 return FlowStepResult(
                     FlowStepStatus.OBSERVE,
@@ -467,13 +474,18 @@ class RecommendationFlow:
                             self._refresh_before_retry(
                                 pending.before_revision))
                         retried_confirmed = (
-                            fresh_revision > pending.before_revision
-                            and self._postcondition(
-                                pending.postcondition,
-                                pending.before_state,
-                                fresh_state,
-                                pending.source_entity_id,
-                                pending.target_entity_id,
+                            (
+                                fresh_revision > pending.before_revision
+                                and self._postcondition(
+                                    pending.postcondition,
+                                    pending.before_state,
+                                    fresh_state,
+                                    pending.source_entity_id,
+                                    pending.target_entity_id,
+                                )
+                            )
+                            or self._pending_already_effective_fallback(
+                                pending, fresh_state
                             )
                         )
                         if retried_confirmed:
@@ -485,13 +497,21 @@ class RecommendationFlow:
                                 FlowStepStatus.OBSERVE,
                                 "waiting_recommendation_update")
                         next_attempts = pending.attempts + 1
-                        if (self.fallback_enabled
-                                and self.fallback_planner is not None
-                                and pending.attempts >= self.max_pending_retries):
+                        if pending.attempts >= self.max_pending_retries:
+                            if (self.fallback_enabled
+                                    and self.fallback_planner is not None):
+                                self._clear_pending()
+                                self._announce(
+                                    "[SYS] 动作多次未确认，交回重试/兜底")
+                                return self._retry("pending_unconfirmed_escalated")
+                            self.consumed.mark_consumed(
+                                self._pending_consumed_key(pending))
                             self._clear_pending()
                             self._announce(
-                                "[SYS] 动作多次未确认，交回重试/兜底")
-                            return self._retry("pending_unconfirmed_escalated")
+                                "[SYS] 动作多次未确认，停止重复点击，等待推荐更新")
+                            return FlowStepResult(
+                                FlowStepStatus.OBSERVE,
+                                "waiting_recommendation_update")
                         self.consumed.discard(
                             self._pending_consumed_key(pending))
                         self._announce(
@@ -503,6 +523,11 @@ class RecommendationFlow:
                             FlowStepStatus.OBSERVE,
                             "awaiting_action_confirmation")
             adapted = self.adapter(proposed, fresh_state)
+            if self._box_slot_entity_changed(proposed, adapted):
+                return FlowStepResult(
+                    FlowStepStatus.OBSERVE,
+                    "waiting_recommendation_update",
+                )
             # 别用 consumed_key 当变量名：那是本模块 import 的建 key 函数。
             action_key = self.consumed.key_for(proposed, adapted)
             if (self.consumed.contains(action_key)
@@ -549,6 +574,20 @@ class RecommendationFlow:
             adapted, key = validation.value
             # 执行日志写清楚“执行了什么”：适配层把描述放在纯数据字段
             # description 里（应用层不 import 适配层，只 getattr 读字符串）。
+            if (
+                self.box_ai
+                and proposed.action in (
+                    ActionKind.PLAY_CARD,
+                    ActionKind.TRADE_CARD,
+                    ActionKind.USE_LOCATION,
+                )
+                and getattr(adapted, "source_entity_id", None) is not None
+            ):
+                self._locked_box_slot = (
+                    proposed.turn_number,
+                    proposed.normalized_instruction,
+                    adapted.source_entity_id,
+                )
             print(f"[执行] {self._execution_text(adapted, proposed)}")
             result = self.controller.execute(adapted.manual_action, fresh_state)
             if getattr(result, "cancelled", False):
@@ -953,6 +992,10 @@ class RecommendationFlow:
                 return None
             proposed = self.parser.parse(
                 evidence, state.game_num_turns_in_play, revision)
+            if self._locked_box_slot is not None and (
+                proposed.turn_number, proposed.normalized_instruction
+            ) != self._locked_box_slot[:2]:
+                self._locked_box_slot = None
             if proposed.action == ActionKind.MULLIGAN:
                 return None
             return proposed
@@ -1284,6 +1327,65 @@ class RecommendationFlow:
         if log_changed:
             return ResultStatus.WAITING_RECOMMENDATION
         return ResultStatus.UNCONFIRMED
+
+    def _box_slot_entity_changed(self, proposed, adapted) -> bool:
+        """Prevent replaying a stale box slot instruction onto a newly shifted card."""
+        if not self.box_ai or self._locked_box_slot is None:
+            return False
+        if proposed.action not in (
+            ActionKind.PLAY_CARD,
+            ActionKind.TRADE_CARD,
+            ActionKind.USE_LOCATION,
+        ):
+            return False
+        lock_turn, lock_instr, lock_entity = self._locked_box_slot
+        if (proposed.turn_number, proposed.normalized_instruction) != (
+            lock_turn,
+            lock_instr,
+        ):
+            return False
+        if lock_entity is None:
+            return False
+        return getattr(adapted, "source_entity_id", None) != lock_entity
+
+    @staticmethod
+    def _find_entity_in_state(state, entity_id):
+        if state is None or entity_id is None:
+            return None
+        target_id = str(entity_id)
+        for attr in ("my_hand_cards", "my_minions", "my_locations"):
+            for entry in getattr(state, attr, None) or ():
+                if str(getattr(entry, "entity_id", None)) == target_id:
+                    return entry
+        hero = getattr(state, "my_hero", None)
+        if hero is not None and str(getattr(hero, "entity_id", None)) == target_id:
+            return hero
+        return None
+
+    def _pending_already_effective_fallback(self, pending, fresh_state) -> bool:
+        """Non-revision idempotency checks before replaying an unconfirmed click."""
+        if fresh_state is None:
+            return False
+        if not getattr(fresh_state, "is_my_turn", True):
+            return True
+        cur_turn = getattr(fresh_state, "game_num_turns_in_play", None)
+        if cur_turn is not None and cur_turn != pending.turn_number:
+            return True
+        if pending.postcondition == "hand_card_left" and pending.source_entity_id is not None:
+            hand = getattr(fresh_state, "my_hand_cards", None) or ()
+            if all(str(getattr(c, "entity_id", None)) != str(pending.source_entity_id) for c in hand):
+                return True
+        if pending.action_kind == ActionKind.ATTACK and pending.source_entity_id is not None:
+            before_ent = self._find_entity_in_state(pending.before_state, pending.source_entity_id)
+            cur_ent = self._find_entity_in_state(fresh_state, pending.source_entity_id)
+            if before_ent is not None and cur_ent is None:
+                return True
+            if before_ent is not None and cur_ent is not None:
+                before_atk = int(getattr(before_ent, "num_attacks_this_turn", 0) or 0)
+                cur_atk = int(getattr(cur_ent, "num_attacks_this_turn", 0) or 0)
+                if cur_atk > before_atk:
+                    return True
+        return False
 
     @staticmethod
     def _board_entry(state, source):

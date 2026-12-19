@@ -305,6 +305,8 @@ def build_blocks(records_list, phase: Optional[str] = None) -> list:
             step = ensure_step(block, ts)
             step["execution"] = info.get("text") or ""
             step["_has_exec"] = True
+            if not step.get("_error"):
+                step["detail"] = ""
             step["end_ts"] = ts
             continue
 
