@@ -50,6 +50,11 @@ type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system' | 'about
 
 const THEME_STORAGE_KEY = 'hs_mac_pilot_theme_mode';
 
+function isDarkMode(mode: ThemeMode) {
+  if (mode !== 'system') return mode === 'dark';
+  return typeof window === 'undefined' || !window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
 function InnerShell({
   themeMode,
   setThemeMode,
@@ -588,10 +593,8 @@ export const App: React.FC = () => {
   const [themeMode, setThemeModeState] = useState<ThemeMode>(initialThemeRef.current.mode);
   const userTouchedThemeRef = useRef<boolean>(false);
 
-  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
-  });
+  // Only the displayed palette waits for the view transition snapshot.
+  const [resolvedDark, setResolvedDark] = useState(() => isDarkMode(themeMode));
 
   const activeTransition = useRef<ViewTransition | null>(null);
   const pendingDark = useRef<boolean | null>(null);
@@ -611,10 +614,10 @@ export const App: React.FC = () => {
     clearTransition();
   }, [clearTransition]);
 
-  const changeAppearance = useCallback((dark: boolean, update: () => void, origin?: DOMRect) => {
+  const changeAppearance = useCallback((dark: boolean, origin?: DOMRect) => {
     cancelTransition();
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      flushSync(update);
+      flushSync(() => setResolvedDark(dark));
       return;
     }
 
@@ -629,7 +632,7 @@ export const App: React.FC = () => {
     root.classList.toggle('hs-theme-reveal', Boolean(origin));
     const transition = document.startViewTransition(() => {
       // A skipped transition can still invoke its update callback.
-      if (activeTransition.current === transition) flushSync(update);
+      if (activeTransition.current === transition) flushSync(() => setResolvedDark(dark));
     });
     activeTransition.current = transition;
     pendingDark.current = dark;
@@ -647,28 +650,20 @@ export const App: React.FC = () => {
   }, [cancelTransition, clearTransition]);
 
   useLayoutEffect(() => {
-    if (!window.matchMedia) return;
+    if (themeMode !== 'system' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = (e: MediaQueryListEvent) => {
-      if (themeMode !== 'system') {
-        setSystemPrefersDark(e.matches);
-        return;
-      }
       const pending = systemReveal.current;
       systemReveal.current = null;
       const origin = pending && performance.now() < pending.expires ? pending.origin : undefined;
-      changeAppearance(e.matches, () => setSystemPrefersDark(e.matches), origin);
+      changeAppearance(e.matches, origin);
     };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
   }, [themeMode, changeAppearance]);
 
-  const resolvedDark = themeMode === 'system' ? systemPrefersDark : themeMode === 'dark';
-
   const persistThemeEverywhere = useCallback(
-    (next: ThemeMode, syncServer = true) => {
-      const nextDark = next === 'system' ? systemPrefersDark : next === 'dark';
-      setThemeModeState(next);
+    (next: ThemeMode, nextDark: boolean, syncServer = true) => {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, next);
       } catch {
@@ -682,7 +677,7 @@ export const App: React.FC = () => {
         });
       }
     },
-    [systemPrefersDark]
+    []
   );
 
   const setThemeMode = useCallback(
@@ -692,19 +687,20 @@ export const App: React.FC = () => {
       const picker = document.querySelector('.hs-theme-picker');
       const target = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
       const origin = target?.getBoundingClientRect();
-      const nextDark = next === 'system' ? systemPrefersDark : next === 'dark';
+      const nextDark = isDarkMode(next);
+      flushSync(() => setThemeModeState(next));
       if (nextDark === resolvedDark) {
         cancelTransition();
         // Electron reports the forced palette until nativeTheme switches back to system.
         if (next === 'system' && window.hsDesktop?.isElectron && origin) {
           systemReveal.current = { origin, expires: performance.now() + 1000 };
         }
-        persistThemeEverywhere(next);
-        return;
+      } else {
+        changeAppearance(nextDark, origin);
       }
-      changeAppearance(nextDark, () => persistThemeEverywhere(next), origin);
+      persistThemeEverywhere(next, nextDark);
     },
-    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark, systemPrefersDark]
+    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark]
   );
 
   const handleSyncServerTheme = useCallback(
@@ -714,7 +710,10 @@ export const App: React.FC = () => {
         if (!initialThemeRef.current?.hadLocal || serverMode !== themeMode) {
           // If user never had localStorage on this origin (e.g. port change or new build), restore from ui_config.json!
           if (!initialThemeRef.current?.hadLocal) {
-            persistThemeEverywhere(serverMode, false);
+            const dark = isDarkMode(serverMode);
+            setThemeModeState(serverMode);
+            setResolvedDark(dark);
+            persistThemeEverywhere(serverMode, dark, false);
           } else {
             // Local/Electron preference exists -> push it to ui_config.json so disk & browser stay 100% unified
             void api.saveThemeMode(themeMode).catch(() => {});
