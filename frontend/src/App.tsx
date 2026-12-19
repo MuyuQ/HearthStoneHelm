@@ -594,9 +594,23 @@ export const App: React.FC = () => {
   });
 
   const activeTransition = useRef<ViewTransition | null>(null);
-  const changeAppearance = useCallback((update: () => void, origin?: DOMRect) => {
-    activeTransition.current?.skipTransition();
+  const systemReveal = useRef<{ origin: DOMRect; expires: number } | null>(null);
+  const clearTransition = useCallback(() => {
     activeTransition.current = null;
+    const root = document.documentElement;
+    root.classList.remove('hs-theme-reveal');
+    root.style.removeProperty('--hs-reveal-origin');
+    root.style.removeProperty('--hs-reveal-radius');
+  }, []);
+
+  const cancelTransition = useCallback(() => {
+    if (!activeTransition.current) return;
+    activeTransition.current.skipTransition();
+    clearTransition();
+  }, [clearTransition]);
+
+  const changeAppearance = useCallback((update: () => void, origin?: DOMRect) => {
+    cancelTransition();
     if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       update();
       return;
@@ -617,20 +631,22 @@ export const App: React.FC = () => {
     });
     activeTransition.current = transition;
     void transition.finished.finally(() => {
-      if (activeTransition.current !== transition) return;
-      activeTransition.current = null;
-      root.classList.remove('hs-theme-reveal');
-      root.style.removeProperty('--hs-reveal-origin');
-      root.style.removeProperty('--hs-reveal-radius');
+      if (activeTransition.current === transition) clearTransition();
     });
-  }, []);
+  }, [cancelTransition, clearTransition]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = (e: MediaQueryListEvent) => {
-      if (themeMode === 'system') changeAppearance(() => setSystemPrefersDark(e.matches));
-      else setSystemPrefersDark(e.matches);
+      if (themeMode !== 'system') {
+        setSystemPrefersDark(e.matches);
+        return;
+      }
+      const pending = systemReveal.current;
+      systemReveal.current = null;
+      const origin = pending && performance.now() < pending.expires ? pending.origin : undefined;
+      changeAppearance(() => setSystemPrefersDark(e.matches), origin);
     };
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
@@ -661,16 +677,23 @@ export const App: React.FC = () => {
   const setThemeMode = useCallback(
     (next: ThemeMode, fromMenu = false) => {
       userTouchedThemeRef.current = true;
+      systemReveal.current = null;
+      const picker = document.querySelector('.hs-theme-picker');
+      const target = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
+      const origin = target?.getBoundingClientRect();
       const nextDark = next === 'system' ? systemPrefersDark : next === 'dark';
       if (nextDark === resolvedDark) {
+        cancelTransition();
+        // Electron reports the forced palette until nativeTheme switches back to system.
+        if (next === 'system' && window.hsDesktop?.isElectron && origin) {
+          systemReveal.current = { origin, expires: performance.now() + 1000 };
+        }
         persistThemeEverywhere(next);
         return;
       }
-      const picker = document.querySelector('.hs-theme-picker');
-      const origin = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
-      changeAppearance(() => persistThemeEverywhere(next), origin?.getBoundingClientRect());
+      changeAppearance(() => persistThemeEverywhere(next), origin);
     },
-    [changeAppearance, persistThemeEverywhere, resolvedDark, systemPrefersDark]
+    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark, systemPrefersDark]
   );
 
   const handleSyncServerTheme = useCallback(
