@@ -49,6 +49,7 @@ dayjs.locale('zh-cn');
 type NavTab = 'cockpit' | 'training' | 'surrender' | 'human' | 'system' | 'about';
 
 const THEME_STORAGE_KEY = 'hs_mac_pilot_theme_mode';
+const THEME_COOLDOWN_MS = 1000;
 
 function isDarkMode(mode: ThemeMode) {
   if (mode !== 'system') return mode === 'dark';
@@ -373,44 +374,47 @@ function InnerShell({
         {/* Right: Light / Dark / System Theme Switcher + Global Emergency Stop */}
         <Space size={10} className="hs-no-drag">
 
-          <Segmented
-            size="small"
-            className="hs-theme-picker"
-            value={themeMode}
-            onChange={(v) => setThemeMode(v as ThemeMode)}
-            options={[
-              {
-                value: 'light',
-                label: (
-                  <Tooltip title={`亮色模式（切换 ${themeShortcutLabel}）`}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Sun data-mode="light" size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-              {
-                value: 'dark',
-                label: (
-                  <Tooltip title={`暗色模式（切换 ${themeShortcutLabel}）`}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Moon data-mode="dark" size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-              {
-                value: 'system',
-                label: (
-                  <Tooltip title="跟随系统外观">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
-                      <Desktop data-mode="system" size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
-                    </span>
-                  </Tooltip>
-                ),
-              },
-            ]}
-          />
+          {/* Keep the theme indicator at its final position in the view transition snapshot. */}
+          <ConfigProvider theme={{ token: { motion: false } }}>
+            <Segmented
+              size="small"
+              className="hs-theme-picker"
+              value={themeMode}
+              onChange={(v) => setThemeMode(v as ThemeMode)}
+              options={[
+                {
+                  value: 'light',
+                  label: (
+                    <Tooltip title={`亮色模式（切换 ${themeShortcutLabel}）`}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Sun data-mode="light" size={15} weight={themeMode === 'light' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+                {
+                  value: 'dark',
+                  label: (
+                    <Tooltip title={`暗色模式（切换 ${themeShortcutLabel}）`}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Moon data-mode="dark" size={15} weight={themeMode === 'dark' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+                {
+                  value: 'system',
+                  label: (
+                    <Tooltip title="跟随系统外观">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', padding: '2px 3px' }}>
+                        <Desktop data-mode="system" size={15} weight={themeMode === 'system' ? 'fill' : 'regular'} />
+                      </span>
+                    </Tooltip>
+                  ),
+                },
+              ]}
+            />
+          </ConfigProvider>
 
           <Tooltip title={`立即中止一切鼠标动作、挂机线程与定时任务（快捷键 ${stopShortcutLabel}）`}>
             <Button
@@ -597,11 +601,10 @@ export const App: React.FC = () => {
   const [resolvedDark, setResolvedDark] = useState(() => isDarkMode(themeMode));
 
   const activeTransition = useRef<ViewTransition | null>(null);
-  const pendingDark = useRef<boolean | null>(null);
+  const themeCooldownUntil = useRef(0);
   const systemReveal = useRef<{ origin: DOMRect; expires: number } | null>(null);
   const clearTransition = useCallback(() => {
     activeTransition.current = null;
-    pendingDark.current = null;
     const root = document.documentElement;
     root.classList.remove('hs-theme-reveal');
     root.style.removeProperty('--hs-reveal-origin');
@@ -635,7 +638,6 @@ export const App: React.FC = () => {
       if (activeTransition.current === transition) flushSync(() => setResolvedDark(dark));
     });
     activeTransition.current = transition;
-    pendingDark.current = dark;
     void transition.ready.catch((error: unknown) => {
       if (error instanceof DOMException && error.name === 'AbortError' && activeTransition.current !== transition) {
         return;
@@ -682,13 +684,17 @@ export const App: React.FC = () => {
 
   const setThemeMode = useCallback(
     (next: ThemeMode, fromMenu = false) => {
+      const now = performance.now();
+      if (next === themeMode || now < themeCooldownUntil.current) return;
+      themeCooldownUntil.current = now + THEME_COOLDOWN_MS;
+
       userTouchedThemeRef.current = true;
       systemReveal.current = null;
       const picker = document.querySelector('.hs-theme-picker');
       const target = fromMenu ? picker : picker?.querySelector(`[data-mode="${next}"]`);
       const origin = target?.getBoundingClientRect();
       const nextDark = isDarkMode(next);
-      flushSync(() => setThemeModeState(next));
+      setThemeModeState(next);
       if (nextDark === resolvedDark) {
         cancelTransition();
         // Electron reports the forced palette until nativeTheme switches back to system.
@@ -700,7 +706,7 @@ export const App: React.FC = () => {
       }
       persistThemeEverywhere(next, nextDark);
     },
-    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark]
+    [cancelTransition, changeAppearance, persistThemeEverywhere, resolvedDark, themeMode]
   );
 
   const handleSyncServerTheme = useCallback(
@@ -740,12 +746,11 @@ export const App: React.FC = () => {
   // Allow Electron native menu shortcut to toggle Light/Dark mode seamlessly
   useLayoutEffect(() => {
     const onMenuToggle = () => {
-      const dark = pendingDark.current ?? resolvedDark;
-      setThemeMode(dark ? 'light' : 'dark', true);
+      setThemeMode(isDarkMode(themeMode) ? 'light' : 'dark', true);
     };
     window.addEventListener('hs-toggle-theme', onMenuToggle);
     return () => window.removeEventListener('hs-toggle-theme', onMenuToggle);
-  }, [resolvedDark, setThemeMode]);
+  }, [themeMode, setThemeMode]);
 
   return (
     <ConfigProvider
