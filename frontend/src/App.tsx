@@ -5,6 +5,7 @@ import {
   ConfigProvider,
   Segmented,
   Space,
+  Spin,
   Tag,
   Tooltip,
   theme as antdTheme,
@@ -531,12 +532,12 @@ function InnerShell({
                     onRefreshPilot={fetchPilot}
                   />
                 )}
-                {activeTab === 'surrender' && (
+                {activeTab === 'surrender' && (status ? (
                   <SurrenderPanel status={status} onRefreshStatus={fetchStatus} />
-                )}
-                {activeTab === 'human' && (
+                ) : <Spin />)}
+                {activeTab === 'human' && (status ? (
                   <HumanizationPanel status={status} onRefreshStatus={fetchStatus} />
-                )}
+                ) : <Spin />)}
                 {activeTab === 'system' && (
                   <ScheduleSystemPanel
                     status={status}

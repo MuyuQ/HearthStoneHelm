@@ -49,22 +49,22 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
   // 1. Scheduled Task
   const [schedStart, setSchedStart] = useState<Dayjs | null>(() => dayjs().add(15, 'minute'));
   const [schedEnd, setSchedEnd] = useState<Dayjs | null>(() => dayjs().add(3, 'hour'));
-  const [schedDeck, setSchedDeck] = useState<string>('');
+  const [schedDeck, setSchedDeck] = useState<string>(status?.strategy?.key || '');
   const [savingSched, setSavingSched] = useState(false);
 
   // 2. Account & Hearthstone Log Dir Config
-  const [playerName, setPlayerName] = useState('');
-  const [logRoot, setLogRoot] = useState('');
+  const [playerName, setPlayerName] = useState(status?.config?.name || '');
+  const [logRoot, setLogRoot] = useState(status?.config?.log_root || '');
   const [savingCfg, setSavingCfg] = useState(false);
   const [checkingLog, setCheckingLog] = useState(false);
 
   // 3. HearthPilot Engine Config
-  const [hpDevice, setHpDevice] = useState<string>('auto');
-  const [hpCheckpoint, setHpCheckpoint] = useState<string>('');
-  const [hpEvTop, setHpEvTop] = useState<number>(4);
+  const [hpDevice, setHpDevice] = useState<string>(pilotInfo?.config?.device || 'auto');
+  const [hpCheckpoint, setHpCheckpoint] = useState<string>(pilotInfo?.config?.checkpoint || '');
+  const [hpEvTop, setHpEvTop] = useState<number>(pilotInfo?.config?.ev_rerank_top ?? 4);
   const [savingHp, setSavingHp] = useState(false);
 
-  const cfgInitRef = useRef(false);
+  const cfgInitRef = useRef(Boolean(status));
   useEffect(() => {
     if (!status) return;
     if (!schedDeck && status.strategy?.key) {
@@ -82,7 +82,7 @@ export const ScheduleSystemPanel: React.FC<ScheduleSystemPanelProps> = ({
     }
   }, [status, schedDeck]);
 
-  const hpInitRef = useRef(false);
+  const hpInitRef = useRef(Boolean(pilotInfo));
   useEffect(() => {
     if (!pilotInfo || hpInitRef.current) return;
     hpInitRef.current = true;

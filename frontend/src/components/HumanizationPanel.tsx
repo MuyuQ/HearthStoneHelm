@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   App as AntdApp,
   Button,
@@ -27,7 +27,7 @@ import type { DelaysConfig, HumanLikeConfig, StatusSnapshot } from '../types';
 const { Text, Title } = Typography;
 
 interface HumanizationPanelProps {
-  status: StatusSnapshot | null;
+  status: StatusSnapshot;
   onRefreshStatus: () => Promise<void>;
 }
 
@@ -73,7 +73,7 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
 }) => {
   const { message } = AntdApp.useApp();
 
-  const [human, setHuman] = useState<HumanLikeConfig>({
+  const [human, setHuman] = useState<HumanLikeConfig>(status.human_like ?? {
     enabled: false,
     preset: 'balanced',
     start_emote_enabled: true,
@@ -92,7 +92,7 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
   });
   const [savingHuman, setSavingHuman] = useState(false);
 
-  const [delays, setDelays] = useState<DelaysConfig>({
+  const [delays, setDelays] = useState<DelaysConfig>(status.delays ?? {
     mulligan_ready_delay_seconds: 18.0,
     mulligan_post_ocr_delay_seconds: 1.0,
     mulligan_retry_delay_seconds: 5.0,
@@ -101,14 +101,6 @@ export const HumanizationPanel: React.FC<HumanizationPanelProps> = ({
     discover_target_delay_seconds: 0.3,
   });
   const [savingDelays, setSavingDelays] = useState(false);
-
-  const initializedRef = useRef(false);
-  useEffect(() => {
-    if (!status || initializedRef.current) return;
-    initializedRef.current = true;
-    if (status.human_like) setHuman(status.human_like);
-    if (status.delays) setDelays(status.delays);
-  }, [status]);
 
   const applyPreset = (preset: HumanLikeConfig['preset']) => {
     const p = PRESET_PROFILES[preset];
