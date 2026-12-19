@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Alert,
   App as AntdApp,
@@ -43,7 +43,7 @@ import {
 const { Text, Title } = Typography;
 
 interface SurrenderPanelProps {
-  status: StatusSnapshot | null;
+  status: StatusSnapshot;
   onRefreshStatus: () => Promise<void>;
 }
 
@@ -59,7 +59,7 @@ export const SurrenderPanel: React.FC<SurrenderPanelProps> = ({ status, onRefres
   const { message } = AntdApp.useApp();
 
   // 1. AI Winrate Concede
-  const [concede, setConcede] = useState<ConcedeConfig>({
+  const [concede, setConcede] = useState<ConcedeConfig>(status.concede ?? {
     enabled: false,
     threshold: 15,
     rounds: 2,
@@ -67,16 +67,20 @@ export const SurrenderPanel: React.FC<SurrenderPanelProps> = ({ status, onRefres
   const [savingConcede, setSavingConcede] = useState(false);
 
   // 2. Opponent Deck Recognition Auto-Surrender Rules
-  const [rulesCfg, setRulesCfg] = useState<AutoSurrenderConfig>({
-    enabled: false,
-    decks: [],
+  const [rulesCfg, setRulesCfg] = useState<AutoSurrenderConfig>(() => {
+    const rules = status.auto_surrender;
+    return {
+      enabled: Boolean(rules?.enabled),
+      aliases: rules?.aliases,
+      decks: Array.isArray(rules?.decks) ? rules.decks : [],
+    };
   });
   const [savingRules, setSavingRules] = useState(false);
   const [cardOptions, setCardOptions] = useState<Array<{ label: string; value: string }>>([]);
   const searchTimerRef = useRef<number | null>(null);
 
   // 3. Rank Stop & Resident Watchdog
-  const [rankStop, setRankStop] = useState<RankStopConfig>({
+  const [rankStop, setRankStop] = useState<RankStopConfig>(status.rank_stop ?? {
     enabled: false,
     mode: 'legend',
     action: 'stop',
@@ -84,29 +88,13 @@ export const SurrenderPanel: React.FC<SurrenderPanelProps> = ({ status, onRefres
   });
   const [savingRank, setSavingRank] = useState(false);
 
-  const [resident, setResident] = useState<Partial<ResidentConfig>>({
+  const [resident, setResident] = useState<Partial<ResidentConfig>>(status.resident ?? {
     enabled: false,
     stale_in_game_seconds: 180,
     warn_seconds: 90,
     max_restarts: 5,
   });
   const [savingResident, setSavingResident] = useState(false);
-
-  const initializedRef = useRef(false);
-  useEffect(() => {
-    if (!status || initializedRef.current) return;
-    initializedRef.current = true;
-    if (status.concede) setConcede(status.concede);
-    if (status.auto_surrender) {
-      setRulesCfg({
-        enabled: Boolean(status.auto_surrender.enabled),
-        aliases: status.auto_surrender.aliases,
-        decks: Array.isArray(status.auto_surrender.decks) ? status.auto_surrender.decks : [],
-      });
-    }
-    if (status.rank_stop) setRankStop(status.rank_stop);
-    if (status.resident) setResident(status.resident);
-  }, [status]);
 
   const handleSaveConcede = async () => {
     setSavingConcede(true);

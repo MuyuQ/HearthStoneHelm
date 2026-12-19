@@ -87,7 +87,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
 }) => {
   const { message } = AntdApp.useApp();
   const [classFilter, setClassFilter] = useState<string>('ALL');
-  const [selectedDeck, setSelectedDeck] = useState<string>('');
+  const serverKey = status?.strategy?.key || '';
+  const pilotSelected = serverKey.startsWith('hearthpilot:');
+  const [selectedDeck, setSelectedDeck] = useState(pilotSelected ? serverKey : '');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const advising = Boolean(status?.advising);
   const [copiedDeckCode, setCopiedDeckCode] = useState<boolean>(false);
@@ -106,7 +108,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     !isMac && status?.strategy_options?.some((item) => item.key === 'hsbox')
   );
   const [decisionMode, setDecisionMode] = useState<'box_ocr' | 'box_dom' | 'hearthpilot'>(
-    isMac ? 'hearthpilot' : 'box_ocr'
+    isMac || pilotSelected ? 'hearthpilot' : serverKey === 'hsbox' && status?.box_dom?.enabled ? 'box_dom' : 'box_ocr'
   );
   const [regionModalOpen, setRegionModalOpen] = useState(false);
   const [regionLoading, setRegionLoading] = useState(false);
@@ -123,14 +125,13 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
     if (isMac) {
       setDecisionMode('hearthpilot');
     }
-    const serverKey = status?.strategy?.key || '';
     if (!isMac && serverKey === 'hsbox') {
       setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
     } else if (serverKey.startsWith('hearthpilot:')) {
       setSelectedDeck(serverKey);
       setDecisionMode('hearthpilot');
     }
-  }, [isMac, status?.strategy?.key, status?.box_dom?.enabled]);
+  }, [isMac, serverKey, status?.box_dom?.enabled]);
 
   const strategyOptions = useMemo(() => {
     return (status?.strategy_options || []).filter((o) => o.key.startsWith('hearthpilot:'));
