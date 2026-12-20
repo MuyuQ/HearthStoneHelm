@@ -55,8 +55,12 @@ for _cand in (
         sys.path.insert(0, _s)
 
 if os.name == "nt" and os.getenv("HSHELM_RUNTIME"):
-    from cuda_runtime import activate
-    activate(_REPO_ROOT)
+    try:
+        from cuda_runtime import activate
+
+        activate(_REPO_ROOT)
+    except Exception as _cuda_exc:
+        sys.stderr.write(f"[WARN] CUDA overlay activation failed, falling back to CPU: {_cuda_exc}\n")
 
 from hshelm_operator.perception import hs_logging, version
 

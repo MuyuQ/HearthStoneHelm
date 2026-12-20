@@ -17,8 +17,8 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from typing import Any
+import uuid
 
 TORCH = "2.15.0"
 _CU132_VARIANT = f"torch-{TORCH}-cu132-cp312"
@@ -205,10 +205,28 @@ def _run_cuda_smoke(target: Path | None = None, python_exe: str | None = None) -
 
 
 def _usable(target: Path) -> bool:
-    if not (target / "torch" / "__init__.py").is_file():
+    try:
+        if not (target / "torch" / "__init__.py").is_file():
+            return False
+    except OSError:
         return False
     ok, _ = _run_cuda_smoke(target)
     return ok
+
+
+def _reset_windows_acl(path: Path) -> None:
+    """Reset NTFS ACLs to inherit from parent (%APPDATA%) so standard-user restarts can read files installed while elevated."""
+    if os.name != "nt":
+        return
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/reset", "/T", "/C", "/Q"],
+            timeout=60,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except Exception:
+        pass
 
 
 def preflight_check_cuda(python_exe: str | None = None) -> tuple[bool, str]:
@@ -237,8 +255,11 @@ def preflight_check_cuda(python_exe: str | None = None) -> tuple[bool, str]:
 
 def activate(root: Path) -> bool:
     """Called before any torch imports. Preserves any verified working CUDA overlay across upgrades."""
-    base = root / "data" / "cuda"
-    if not base.is_dir():
+    base = Path(root) / "data" / "cuda"
+    try:
+        if not base.is_dir():
+            return False
+    except OSError:
         return False
     candidates: list[Path] = []
     try:
@@ -248,14 +269,31 @@ def activate(root: Path) -> bool:
             candidates.append(preferred)
     except Exception:
         pass
-    for entry in sorted(base.iterdir(), reverse=True):
-        if entry.is_dir() and entry not in candidates and (entry / "torch" / "__init__.py").is_file():
-            candidates.append(entry)
+    try:
+        entries = sorted(base.iterdir(), reverse=True)
+    except OSError:
+        entries = []
+    for entry in entries:
+        try:
+            if (
+                entry.is_dir()
+                and not entry.name.startswith(".")
+                and entry not in candidates
+                and (entry / "torch" / "__init__.py").is_file()
+            ):
+                candidates.append(entry)
+        except OSError:
+            continue
     for target in candidates:
-        if _usable(target):
-            sys.path.insert(0, str(target))
-            os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(target), os.getenv("PYTHONPATH"))))
-            return True
+        try:
+            if _usable(target):
+                sys.path.insert(0, str(target))
+                os.environ["PYTHONPATH"] = os.pathsep.join(
+                    filter(None, (str(target), os.getenv("PYTHONPATH")))
+                )
+                return True
+        except OSError:
+            continue
     return False
 
 
@@ -277,8 +315,12 @@ def install(root: Path, run, emit, *, mirror: str = "tuna") -> bool:
     emit(
         f"[CUDA] 检测到 {gpu_label}{driver_note}，自动匹配 {plan['tag'].upper()} 版 PyTorch（内置 CPU 环境保持不变）。"
     )
-    with tempfile.TemporaryDirectory(dir=base) as tmp:
-        staged = Path(tmp) / "wheel"
+    # Use an inherited-ACL staging dir instead of tempfile.TemporaryDirectory (0o700 on Windows
+    # creates an Administrators-only ACL when installed elevated, breaking standard-user restarts).
+    staging_root = base / f".staging-{uuid.uuid4().hex[:10]}"
+    staging_root.mkdir(parents=True, exist_ok=True)
+    try:
+        staged = staging_root / "wheel"
         rc = 1
         if plan["direct_wheel"]:
             emit(f"[CUDA] 正在下载校验版 {plan['variant']} wheel…")
@@ -339,5 +381,8 @@ def install(root: Path, run, emit, *, mirror: str = "tuna") -> bool:
                 f"CUDA ({plan['tag'].upper()}) 下载或真实 GPU 推理校验失败（退出码 {rc}）。请检查网络和 NVIDIA 驱动，内置 CPU 环境仍可正常使用。"
             )
         staged.rename(target)
+        _reset_windows_acl(target)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
     emit(f"[CUDA] 真实 GPU 矩阵推理验证通过（{plan['tag'].upper()}），重启应用后生效（后续升级将自动保留该 CUDA 环境）。")
     return True
