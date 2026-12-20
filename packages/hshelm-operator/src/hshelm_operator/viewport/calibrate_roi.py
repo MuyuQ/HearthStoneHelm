@@ -356,6 +356,8 @@ class CalibrationSession:
         self.ocr_enabled = bool(ocr_enabled) and not self.selftest
         self.running = True
         self.window: LayeredWindow | None = None
+        self.origin_x = 0
+        self.origin_y = 0
         self.width = 0
         self.height = 0
         # 客户区几何来源（供测试注入）；None = 用 region_overlay.auto_mapping 探测。
@@ -648,14 +650,19 @@ class CalibrationSession:
             if not any(r[0] <= sx <= r[2] and r[1] <= sy <= r[3]
                        for r in blocked):
                 return ("card", None)
-        # 当前目标的框与鼠标事件同口径（都是屏幕上量出来的坐标），直接比较。
-        left, top, right, bottom = (int(v) for v in self.active["box"])
+        # 当前目标的框（屏幕坐标）减去叠加层窗口原点，得到窗口本地坐标与 sx/sy 同口径比较。
+        ox, oy = int(self.origin_x), int(self.origin_y)
+        left = int(self.active["box"][0]) - ox
+        top = int(self.active["box"][1]) - oy
+        right = int(self.active["box"][2]) - ox
+        bottom = int(self.active["box"][3]) - oy
         handle = sp(HANDLE)
         if (right + sp(2) <= sx <= right + sp(2) + handle
                 and bottom + sp(2) <= sy <= bottom + sp(2) + handle):
             return ("corner", None)
         cross = self._move_cross_rect()
-        if cross[0] <= sx <= cross[2] and cross[1] <= sy <= cross[3]:
+        if (cross[0] - ox <= sx <= cross[2] - ox
+                and cross[1] - oy <= sy <= cross[3] - oy):
             return ("cross", None)
         if (left - EDGE <= sx <= right + EDGE
                 and top - EDGE <= sy <= bottom + EDGE):
@@ -664,18 +671,19 @@ class CalibrationSession:
 
     # ------------------------------------------------------------ 鼠标
     def _clamp(self, box) -> list[int]:
-        """把框收进屏幕内（保存用，不改变大小）。
+        """把框收进当前显示器内（支持副屏非零原点；保存用，不改变大小）。
 
         这里**不**强制 MIN_SIZE：拖框时有最小尺寸保护，但「AI胜率」浮动条本身
         只有 160×40，比推荐面板小得多，用 MIN_SIZE 收会把用户框好的区域改掉。
         """
+        ox, oy = int(self.origin_x), int(self.origin_y)
         width = self.width or 1920
         height = self.height or 1080
         left, top, right, bottom = (int(v) for v in box)
         box_width = min(max(1, right - left), width)
         box_height = min(max(1, bottom - top), height)
-        left = min(max(0, left), max(0, width - box_width))
-        top = min(max(0, top), max(0, height - box_height))
+        left = min(max(ox, left), max(ox, ox + width - box_width))
+        top = min(max(oy, top), max(oy, oy + height - box_height))
         return [left, top, left + box_width, top + box_height]
 
     def _on_mouse_down(self, sx: int, sy: int, width: int, height: int) -> None:
@@ -691,9 +699,10 @@ class CalibrationSession:
         elif name == "corner":
             self.drag = ("resize",)
         elif name in ("cross", "edge"):
-            # 十字标与框边都是「整体移动」：记住按下点相对框左上的偏移即可。
+            # 十字标与框边都是「整体移动」：记住按下点（屏幕坐标）相对框左上的偏移即可。
             left, top = self.active["box"][0], self.active["box"][1]
-            self.drag = ("move", sx - left, sy - top)
+            self.drag = ("move", (sx + int(self.origin_x)) - left,
+                         (sy + int(self.origin_y)) - top)
         elif name == "card":
             # 拖目标条：记住按下点相对卡片左上的偏移，移动时反推卡片左上。
             card = self._card_rect(width, height)
@@ -743,18 +752,20 @@ class CalibrationSession:
                                 want_top - max(8, (height - card_h) // 2)]
             self.dirty = True
             return
+        ox, oy = int(self.origin_x), int(self.origin_y)
+        screen_x, screen_y = sx + ox, sy + oy
         left, top, right, bottom = (int(v) for v in self.active["box"])
         if self.drag[0] == "move":
             _, dx, dy = self.drag
             box_width, box_height = right - left, bottom - top
-            new_left = min(max(0, sx - dx), max(0, width - box_width))
-            new_top = min(max(0, sy - dy), max(0, height - box_height))
+            new_left = min(max(ox, screen_x - dx), max(ox, ox + width - box_width))
+            new_top = min(max(oy, screen_y - dy), max(oy, oy + height - box_height))
             new_right = new_left + box_width
             new_bottom = new_top + box_height
         else:  # resize（右下角手柄）
             new_left, new_top = left, top
-            new_right = min(width, max(left + self._active_min_size(), sx))
-            new_bottom = min(height, max(top + self._active_min_size(), sy))
+            new_right = min(ox + width, max(left + self._active_min_size(), screen_x))
+            new_bottom = min(oy + height, max(top + self._active_min_size(), screen_y))
         self.active["box"] = [new_left, new_top, new_right, new_bottom]
         # 屏幕框是拖动时的即时口径，但它不是权威数据：每次改动都回写成
         # 客户区相对坐标，窗口移动后 _sync_boxes() 才能把它带回去。
@@ -774,7 +785,7 @@ class CalibrationSession:
             return None
         try:
             return ImageGrab.grab(bbox=(left, top, right, bottom),
-                                  all_screens=False).convert("RGB")
+                                  all_screens=True).convert("RGB")
         except Exception:
             return None
 
@@ -1140,7 +1151,8 @@ class CalibrationSession:
                             skip_keys=self._region_keys_to_skip(),
                             mapping=mapping,
                             overrides=self._screen_boxes(),
-                            status=self.target_status)
+                            status=self.target_status,
+                            origin=(self.origin_x, self.origin_y))
         draw = ImageDraw.Draw(layer)
         self._draw_active_target(draw, width, height, mapping)
         self._draw_card(draw, width, height, mapping)
@@ -1173,7 +1185,11 @@ class CalibrationSession:
         坐标（overrides）—— 两条路径天然落在同一批像素上。这里若再换算一次就
         等于把窗口偏移算了两遍，表现就是"切换目标时其他框的位置变了"。
         """
-        left, top, right, bottom = (int(v) for v in self.active["box"])
+        ox, oy = int(self.origin_x), int(self.origin_y)
+        left = int(self.active["box"][0]) - ox
+        top = int(self.active["box"][1]) - oy
+        right = int(self.active["box"][2]) - ox
+        bottom = int(self.active["box"][3]) - oy
         color = _rgba(self.active["color"])
         draw.rectangle((left, top, right, bottom), outline=color, width=max(2, sp(3)))
         # 右下角缩放手柄
@@ -1215,7 +1231,9 @@ class CalibrationSession:
         （用户反馈"拉框的边缘进行整体拖动非常不方便"）。十字标画在框中心，
         跟框一起走，抓它就能整体挪；框小的时候它会自动缩到框内。
         """
-        rect = self._move_cross_rect()
+        ox, oy = int(self.origin_x), int(self.origin_y)
+        raw = self._move_cross_rect()
+        rect = (raw[0] - ox, raw[1] - oy, raw[2] - ox, raw[3] - oy)
         cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
         half = min(rect[2] - cx, rect[3] - cy)
         if half < 3:
@@ -1504,17 +1522,23 @@ class CalibrationSession:
         if not USER32.GetCursorPos(ctypes.byref(point)):
             return
         interactive = (self.drag is not None
-                       or self._hit_test(point.x, point.y, width, height)
+                       or self._hit_test(point.x - int(self.origin_x),
+                                         point.y - int(self.origin_y),
+                                         width, height)
                        is not None)
         window.set_click_through(not interactive)
 
     # ------------------------------------------------------------ 主循环
     def run(self) -> int:
-        self.width = int(USER32.GetSystemMetrics(0))
-        self.height = int(USER32.GetSystemMetrics(1))
+        from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+        ox, oy, right, bottom = monitor_bounds_for_window()
+        self.origin_x = int(ox)
+        self.origin_y = int(oy)
+        self.width = max(1, int(right) - self.origin_x)
+        self.height = max(1, int(bottom) - self.origin_y)
         window = LayeredWindow("HSLegendArriver 校准", CLASS_NAME,
                                click_through=True)
-        if not window.open(self.width, self.height):
+        if not window.open(self.width, self.height, self.origin_x, self.origin_y):
             print("[校准] 创建窗口失败")
             return 1
         self.window = window

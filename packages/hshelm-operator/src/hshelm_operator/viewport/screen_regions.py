@@ -476,17 +476,18 @@ def state_probe_points() -> list[dict]:
 
 
 # ---------------------------------------------------------------- 截屏 / 度量
-def _default_grabber():
-    """整屏截图（主显示器），返回 PIL.Image（RGB）。"""
+def _default_grabber(bounds: Optional[tuple[int, int, int, int]] = None):
+    """截取炉石所在显示器（多屏兼容），返回 PIL.Image（RGB）。"""
     import sys
+    from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+    mon_box = tuple(int(v) for v in bounds) if bounds is not None else monitor_bounds_for_window()
     if sys.platform == "darwin":
         from PIL import Image
-        from hshelm_operator.viewport.display_mapping import desktop_bounds
         from hshelm_operator.viewport.get_screen import grab_region_rgb
-        rgb = grab_region_rgb(desktop_bounds())
+        rgb = grab_region_rgb(mon_box)
         return Image.fromarray(rgb)
     from PIL import ImageGrab
-    return ImageGrab.grab(all_screens=False)
+    return ImageGrab.grab(bbox=mon_box, all_screens=True)
 
 
 def _default_screen_metrics() -> tuple[int, int, int]:
@@ -501,9 +502,10 @@ def _default_screen_metrics() -> tuple[int, int, int]:
     width = height = dpi = 0
     try:
         import ctypes
-        user32 = ctypes.windll.user32
-        width, height = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
-        dpi = int(user32.GetDpiForSystem())
+        from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+        l, t, r, b = monitor_bounds_for_window()
+        width, height = max(0, int(r) - int(l)), max(0, int(b) - int(t))
+        dpi = int(ctypes.windll.user32.GetDpiForSystem())
     except Exception:
         pass
     return width, height, dpi
@@ -577,7 +579,8 @@ def _expected(config) -> tuple[int, int, int]:
 # ---------------------------------------------------------------- 预览图
 def draw_region_boxes(image, config=None, scale: float = 1.0,
                       skip_labels=(), skip_keys=(), mapping=None,
-                      bounds=None, overrides=None) -> list[dict]:
+                      bounds=None, overrides=None,
+                      origin: tuple[int, int] = (0, 0)) -> list[dict]:
     """在 PIL 图像上画出所有截图区域框 + 标签，并回填 in_bounds / screen_box。
 
     网页里的区域框预览图与屏幕上叠加的「校准」框共用这一份绘制逻辑，
@@ -612,9 +615,10 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
         pass
     font = _font(16)
     small = _font(13)
+    origin_x, origin_y = int(origin[0]), int(origin[1])
     width, height = image.size
     if bounds is None:
-        bounds = (0, 0, width, height)
+        bounds = (origin_x, origin_y, origin_x + width, origin_y + height)
     limit_left, limit_top, limit_right, limit_bottom = (int(v) for v in bounds)
     skip_labels = set(skip_labels or ())
     skip_keys = set(skip_keys or ())
@@ -638,8 +642,8 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
         if region["key"] in skip_keys:
             continue
         color = ImageColor.getrgb(region["color"])
-        x0, y0 = int(s_left * scale), int(s_top * scale)
-        x1, y1 = int(s_right * scale), int(s_bottom * scale)
+        x0, y0 = int((s_left - origin_x) * scale), int((s_top - origin_y) * scale)
+        x1, y1 = int((s_right - origin_x) * scale), int((s_bottom - origin_y) * scale)
         draw.rectangle((x0, y0, x1, y1), outline=color,
                        width=int(region.get("width", 3)))
         if region["key"] in skip_labels:
@@ -684,7 +688,8 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
 
 
 def draw_state_probe_points(image, scale: float = 1.0, mapping=None,
-                            bounds=None) -> list[dict]:
+                            bounds=None,
+                            origin: tuple[int, int] = (0, 0)) -> list[dict]:
     """把阶段判定点画成黄色十字准星（同样是预览图与屏幕叠加层共用）。
 
     判定点与区域框同口径（客户区相对坐标）；mapping 负责换算成屏幕坐标，
@@ -695,9 +700,10 @@ def draw_state_probe_points(image, scale: float = 1.0, mapping=None,
     from hshelm_operator.viewport.display_mapping import to_screen
 
     draw = ImageDraw.Draw(image)
+    origin_x, origin_y = int(origin[0]), int(origin[1])
     width, height = image.size
     if bounds is None:
-        bounds = (0, 0, width, height)
+        bounds = (origin_x, origin_y, origin_x + width, origin_y + height)
     limit_left, limit_top, limit_right, limit_bottom = (int(v) for v in bounds)
     color = ImageColor.getrgb("#f7d97e")
     probes = state_probe_points()
@@ -710,7 +716,7 @@ def draw_state_probe_points(image, scale: float = 1.0, mapping=None,
         probe["in_bounds"] = in_bounds
         if not in_bounds:
             continue
-        cx, cy = int(screen_x * scale), int(screen_y * scale)
+        cx, cy = int((screen_x - origin_x) * scale), int((screen_y - origin_y) * scale)
         draw.line((cx - 9, cy, cx + 9, cy), fill=color, width=2)
         draw.line((cx, cy - 9, cx, cy + 9), fill=color, width=2)
         draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), outline=color, width=2)
@@ -735,13 +741,18 @@ def build_region_preview(config=None, grabber: Optional[Callable] = None,
     """
     from PIL import Image, ImageColor, ImageDraw
 
-    grabber = grabber or _default_grabber
+    custom_grabber = grabber is not None
+    mon_bounds = None
+    if not custom_grabber:
+        from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+        mon_bounds = monitor_bounds_for_window()
+        image = _default_grabber(mon_bounds)
+    else:
+        image = grabber()
     screen_metrics = screen_metrics or _default_screen_metrics
     panel_detector = panel_detector or _default_panel_detector
     if mapping_provider is None:
         from hshelm_operator.viewport.display_mapping import display_mapping as mapping_provider
-
-    image = grabber()
     if image is None:
         raise RuntimeError("截屏失败：请确认脚本以管理员身份运行")
     image = image.convert("RGB")
@@ -821,11 +832,21 @@ def build_region_preview(config=None, grabber: Optional[Callable] = None,
                 "请把窗口调大（客户区至少 960×540）。"))
 
     # --- 逐个区域：是否在屏幕内 + 画框
-    # 越界判定用**屏幕**范围（图像可能已被等比缩小，用图像尺寸会误报）。
-    screen_bounds = (0, 0, max(actual_width, screen_width or actual_width),
-                     max(actual_height, screen_height or actual_height))
+    # 越界判定用**屏幕**范围（图像可能已被等比缩小，用图像尺寸会误报；多屏副屏用该屏真实原点）。
+    if mon_bounds is not None:
+        origin = (int(mon_bounds[0]), int(mon_bounds[1]))
+        screen_bounds = (
+            origin[0],
+            origin[1],
+            origin[0] + max(actual_width, int(mon_bounds[2]) - origin[0]),
+            origin[1] + max(actual_height, int(mon_bounds[3]) - origin[1]),
+        )
+    else:
+        origin = (0, 0)
+        screen_bounds = (0, 0, max(actual_width, screen_width or actual_width),
+                         max(actual_height, screen_height or actual_height))
     regions = draw_region_boxes(image, config, scale=scale, mapping=mapping,
-                                bounds=screen_bounds)
+                                bounds=screen_bounds, origin=origin)
     out_of_bounds = [r for r in regions if not r.get("in_bounds")]
     for region in out_of_bounds:
         screen_box = region.get("screen_box") or region["box"]
@@ -838,15 +859,17 @@ def build_region_preview(config=None, grabber: Optional[Callable] = None,
 
     # --- 状态判定点
     probes = draw_state_probe_points(image, scale=scale, mapping=mapping,
-                                     bounds=screen_bounds)
+                                     bounds=screen_bounds, origin=origin)
 
     # --- 绿框里到底有没有盒子面板（决定要不要「移动盒子 UI」）
     recommendation = next((r for r in regions if r["key"] == "recommendation"), None)
     if recommendation is not None and recommendation.get("in_bounds"):
         left, top, right, bottom = recommendation["screen_box"]
         try:
-            crop = image.crop((int(left * scale), int(top * scale),
-                               int(right * scale), int(bottom * scale)))
+            crop = image.crop((int((left - origin[0]) * scale),
+                               int((top - origin[1]) * scale),
+                               int((right - origin[0]) * scale),
+                               int((bottom - origin[1]) * scale)))
             visible = bool(panel_detector(crop))
         except Exception as exc:
             visible = False

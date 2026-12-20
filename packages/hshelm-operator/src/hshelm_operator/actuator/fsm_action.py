@@ -405,12 +405,20 @@ def _dump_mulligan_ocr_failure(detail: str, source: str = "OCR"):
 
         from hshelm_operator.viewport import screen_regions
 
-        from hshelm_operator.viewport.display_mapping import box_to_screen, display_mapping
+        from hshelm_operator.viewport.display_mapping import (
+            box_to_screen,
+            display_mapping,
+            monitor_bounds_for_window,
+        )
 
-        frame = get_screen.catch_screen()
+        mon_box = monitor_bounds_for_window()
+        frame = get_screen._bitblt_region(mon_box)
+        if frame is None:
+            frame = get_screen.catch_screen()
+            mon_box = (0, 0, 0, 0)
         if frame is None:
             return None
-        # catch_screen 给的是桌面 BGRA（且可能不连续）：转成 BGR 再画。
+        # catch_screen / _bitblt_region 给的是桌面 BGRA（且可能不连续）：转成 BGR 再画。
         image = np.ascontiguousarray(frame[:, :, :3])
         mapping = display_mapping()
         roi = (tuple(recommendation_config.mulligan_recommendation_roi)
@@ -418,7 +426,8 @@ def _dump_mulligan_ocr_failure(detail: str, source: str = "OCR"):
         box = box_to_screen(roi, mapping) if roi else (0, 0, 0, 0)
         hex_color = screen_regions.MULLIGAN_RECOMMENDATION_COLOR.lstrip("#")
         color = tuple(int(hex_color[i:i + 2], 16) for i in (4, 2, 0))  # RGB→BGR
-        cv2.rectangle(image, (box[0], box[1]), (box[2], box[3]), color, 3)
+        ox, oy = int(mon_box[0]), int(mon_box[1])
+        cv2.rectangle(image, (box[0] - ox, box[1] - oy), (box[2] - ox, box[3] - oy), color, 3)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         from hshelm_operator.paths import resolve_runtime_dir as _resolve_runtime_dir
         folder = (_resolve_runtime_dir() / "logs"
@@ -2256,7 +2265,7 @@ def _grab_region(box, scale: float = 1.0):
                 pass
             with ImageGrab.grab(
                     bbox=tuple(int(v) for v in region),
-                    all_screens=False) as shot:
+                    all_screens=True) as shot:
                 return np.asarray(shot)
 
         started = time.time()
@@ -2300,7 +2309,7 @@ def _grab_region_client_grabber():
             from PIL import ImageGrab
             with ImageGrab.grab(
                     bbox=tuple(int(v) for v in region),
-                    all_screens=False) as shot:
+                    all_screens=True) as shot:
                 return np.asarray(shot)
         except Exception:
             return None

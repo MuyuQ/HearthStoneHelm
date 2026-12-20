@@ -197,7 +197,7 @@ def ocr_confirm_button_present(fsm) -> bool:
             img = grab_screen_region_bgr(tuple(int(v) for v in screen_box))
         else:
             with ImageGrab.grab(
-                bbox=tuple(int(v) for v in screen_box), all_screens=False
+                bbox=tuple(int(v) for v in screen_box), all_screens=True
             ) as shot:
                 rgb = np.asarray(shot)
             img = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)

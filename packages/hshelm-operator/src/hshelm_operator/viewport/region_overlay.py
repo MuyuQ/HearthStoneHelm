@@ -132,11 +132,13 @@ class LayeredWindow:
         self._point_src = None
 
     # -------------------------------------------------- 生命周期
-    def open(self, width: int, height: int) -> bool:
-        """创建整屏窗口并准备好 DIB；失败返回 False。"""
+    def open(self, width: int, height: int,
+             origin_x: int = 0, origin_y: int = 0) -> bool:
+        """创建整屏窗口并准备好 DIB（支持多屏副屏非零原点）；失败返回 False。"""
         self.close()
         if width <= 0 or height <= 0:
             return False
+        ox, oy = int(origin_x), int(origin_y)
         inst = KERNEL32.GetModuleHandleW(None)
         wc = WNDCLASSW()
         wc.lpfnWndProc = ctypes.cast(_WNDPROC_IMPL, ctypes.c_void_p).value
@@ -149,7 +151,7 @@ class LayeredWindow:
             ex_style |= WS_EX_TRANSPARENT
         hwnd = USER32.CreateWindowExW(
             ex_style, self.class_name, self.title, WS_POPUP | WS_VISIBLE,
-            0, 0, width, height, None, None, inst, None)
+            ox, oy, width, height, None, None, inst, None)
         if not hwnd:
             return False
 
@@ -174,7 +176,7 @@ class LayeredWindow:
         self._bits = bits
         self._size = wintypes.SIZE(width, height)
         self._blend = BLENDFUNCTION(0, 0, 255, 1)
-        self._point_dst = wintypes.POINT(0, 0)
+        self._point_dst = wintypes.POINT(ox, oy)
         self._point_src = wintypes.POINT(0, 0)
         return True
 
@@ -340,7 +342,8 @@ def auto_mapping(mapping=_AUTO_MAPPING):
 
 def paint_layer(width: int, height: int, panel_state: Optional[bool] = None,
                 config=None, skip_labels=(), skip_keys=(),
-                mapping=_AUTO_MAPPING, overrides=None, status=None):
+                mapping=_AUTO_MAPPING, overrides=None, status=None,
+                origin: tuple[int, int] = (0, 0)):
     """画出一整屏的叠加层（RGBA，背景全透明）——纯函数，方便离线检查。
 
     区域框是**客户区相对坐标**，mapping（display_mapping.DisplayMapping）负责
@@ -361,11 +364,14 @@ def paint_layer(width: int, height: int, panel_state: Optional[bool] = None,
 
     mapping = auto_mapping(mapping)
 
+    ox, oy = int(origin[0]), int(origin[1])
+    bounds = (ox, oy, ox + max(1, width), oy + max(1, height))
     canvas = Image.new("RGBA", (max(1, width), max(1, height)), (0, 0, 0, 0))
     draw_region_boxes(canvas, config, skip_labels=skip_labels,
                       skip_keys=skip_keys, mapping=mapping,
-                      overrides=overrides)
-    draw_state_probe_points(canvas, mapping=mapping)
+                      bounds=bounds, overrides=overrides, origin=(ox, oy))
+    draw_state_probe_points(canvas, mapping=mapping,
+                            bounds=bounds, origin=(ox, oy))
 
     draw = ImageDraw.Draw(canvas)
     mapping_text = mapping.debug_text() if mapping is not None else \
@@ -427,7 +433,7 @@ def panel_state(config=None, detector=None, mapping=None) -> Optional[bool]:
         if screen_roi[2] - screen_roi[0] < 4 or screen_roi[3] - screen_roi[1] < 4:
             return None
         crop = ImageGrab.grab(bbox=tuple(int(v) for v in screen_roi),
-                              all_screens=False)
+                              all_screens=True)
         return bool(detect(crop))
     except Exception:
         return None
@@ -444,6 +450,7 @@ class RegionBoxOverlay:
                  refresh_seconds: float = PANEL_REFRESH_SECONDS):
         self._runner = runner or self._run_window
         self._detector = detector or panel_visible
+        self._custom_screen_size = screen_size is not None
         self._screen_size = screen_size or (
             lambda: (USER32.GetSystemMetrics(0), USER32.GetSystemMetrics(1)))
         self._config_provider = config_provider
@@ -507,13 +514,20 @@ class RegionBoxOverlay:
 
     # -------------------------------------------------- 窗口主循环
     def _run_window(self):
-        width, height = self._screen_size()
+        origin_x, origin_y = 0, 0
+        if self._custom_screen_size:
+            width, height = self._screen_size()
+        else:
+            from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+            l, t, r, b = monitor_bounds_for_window()
+            origin_x, origin_y = int(l), int(t)
+            width, height = max(0, int(r) - origin_x), max(0, int(b) - origin_y)
         if width <= 0 or height <= 0:
             print("[校准] 读不到屏幕尺寸，无法显示区域框")
             return
         window = LayeredWindow("HSLegendArriver 截图区域框", CLASS_NAME,
                                click_through=True)
-        if not window.open(width, height):
+        if not window.open(width, height, origin_x, origin_y):
             print("[校准] 创建区域框窗口失败")
             return
         msg = MSG()
@@ -535,7 +549,8 @@ class RegionBoxOverlay:
                 if now >= next_panel_check:
                     next_panel_check = now + self._refresh_seconds
                     panel_state = self._panel_state(config)
-                window.blit(paint_layer(width, height, panel_state, config))
+                window.blit(paint_layer(width, height, panel_state, config,
+                                        origin=(origin_x, origin_y)))
                 time.sleep(0.06)
         finally:
             window.close()

@@ -23,7 +23,7 @@ class CaptureEnvironmentError(RuntimeError):
 
 def _default_screen_grabber() -> np.ndarray:
     """Full-desktop grabber, kept for injected/test compatibility."""
-    with ImageGrab.grab(all_screens=False) as shot:
+    with ImageGrab.grab(all_screens=True) as shot:
         rgb = np.asarray(shot)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
@@ -40,7 +40,7 @@ def _roi_screen_grabber(bbox) -> Callable[[], np.ndarray]:
     def grab() -> np.ndarray:
         box = bbox() if callable(bbox) else bbox
         with ImageGrab.grab(bbox=tuple(int(v) for v in box),
-                            all_screens=False) as shot:
+                            all_screens=True) as shot:
             rgb = np.asarray(shot)
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     return grab

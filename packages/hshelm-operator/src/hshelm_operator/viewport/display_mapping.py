@@ -408,6 +408,58 @@ def desktop_bounds() -> Box:
     return _normalize_box(bounds)
 
 
+def monitor_bounds_for_window(hwnd: Optional[int] = None) -> Box:
+    """返回指定窗口（默认炉石窗口）所在显示器的物理矩形 `(left, top, right, bottom)`。
+
+    多屏场景下（例如炉石拖到左侧副屏 `X < 0`），叠加层、校准窗口和整屏预览图
+    应当落在炉石所在的显示器，而不是永远固定在主显示器 `(0, 0, SM_CXSCREEN, SM_CYSCREEN)`。
+    """
+    if sys.platform == "darwin":
+        return desktop_bounds()
+    try:
+        from ctypes import wintypes
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.windll.user32
+        handle = hwnd_of(hwnd)
+        hmon = None
+        if handle:
+            # MONITOR_DEFAULTTONEAREST = 2
+            user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+            user32.MonitorFromWindow.restype = wintypes.HANDLE
+            hmon = user32.MonitorFromWindow(wintypes.HWND(int(handle)), 2)
+        if not hmon:
+            # MONITOR_DEFAULTTOPRIMARY = 1
+            user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+            user32.MonitorFromPoint.restype = wintypes.HANDLE
+            hmon = user32.MonitorFromPoint(wintypes.POINT(0, 0), 1)
+        if hmon:
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+            user32.GetMonitorInfoW.restype = wintypes.BOOL
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                rc = info.rcMonitor
+                if rc.right > rc.left and rc.bottom > rc.top:
+                    return _normalize_box((int(rc.left), int(rc.top),
+                                           int(rc.right), int(rc.bottom)))
+    except Exception:
+        pass
+    try:
+        user32 = ctypes.windll.user32
+        return _normalize_box((0, 0, int(user32.GetSystemMetrics(0)),
+                               int(user32.GetSystemMetrics(1))))
+    except Exception:
+        return (0, 0, 1920, 1080)
+
+
 def clamp_to_desktop(box, size: Optional[Box] = None) -> Box:
     """把屏幕矩形夹进桌面范围，避免 ImageGrab.grab(bbox=) 因越界抛异常。"""
     bounds = tuple(size) if size is not None else desktop_bounds()

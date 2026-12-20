@@ -376,7 +376,7 @@ def grab_region_bgr(region):
     from PIL import ImageGrab
 
     with ImageGrab.grab(
-        bbox=tuple(int(v) for v in region), all_screens=False
+        bbox=tuple(int(v) for v in region), all_screens=True
     ) as shot:
         rgb = numpy.asarray(shot)
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
@@ -398,7 +398,7 @@ def grab_region_rgb(region):
     from PIL import ImageGrab
 
     with ImageGrab.grab(
-        bbox=tuple(int(v) for v in region), all_screens=False
+        bbox=tuple(int(v) for v in region), all_screens=True
     ) as shot:
         return numpy.asarray(shot)
 
@@ -500,8 +500,11 @@ def catch_screen(name=None, frame_grabber=None, region=None):
         from hshelm_operator.core.adapters.platform.macos import desktop_bounds_macos
         return _bitblt_region(desktop_bounds_macos())
 
-    width = win32api.GetSystemMetrics(win32con.SM_CXSCREEN)
-    height = win32api.GetSystemMetrics(win32con.SM_CYSCREEN)
+    from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
+
+    mon_left, mon_top, mon_right, mon_bottom = monitor_bounds_for_window(hwnd)
+    width = max(1, int(mon_right) - int(mon_left))
+    height = max(1, int(mon_bottom) - int(mon_top))
     # 返回句柄窗口的设备环境，覆盖整个窗口，包括非客户区，标题栏，菜单，边框 DC device context
     hwin = hwndDC = mfcDC = saveDC = saveBitMap = old_bitmap = None
     try:
@@ -518,8 +521,8 @@ def catch_screen(name=None, frame_grabber=None, region=None):
         saveBitMap.CreateCompatibleBitmap(mfcDC, width, height)
         # 将截图保存到saveBitMap中
         old_bitmap = saveDC.SelectObject(saveBitMap)
-        # 保存bitmap到内存设备描述表
-        saveDC.BitBlt((0, 0), (width, height), mfcDC, (0, 0), win32con.SRCCOPY)
+        # 保存bitmap到内存设备描述表（支持多屏副屏非零原点）
+        saveDC.BitBlt((0, 0), (width, height), mfcDC, (int(mon_left), int(mon_top)), win32con.SRCCOPY)
 
         signedIntsArray = saveBitMap.GetBitmapBits(True)
     finally:
