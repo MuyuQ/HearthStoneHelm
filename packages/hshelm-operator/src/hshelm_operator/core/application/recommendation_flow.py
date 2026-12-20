@@ -202,7 +202,11 @@ class RecommendationFlow:
         self._last_revision = None
         # BUG-02 guard: lock the exact entity executed for a box slot instruction so
         # left-shifted cards cannot trigger a second play while the Box UI hasn't updated.
-        self._locked_box_slot: tuple[int, str, str | None] | None = None
+        # Tuple: (turn_number, normalized_instruction, entity_id, locked_at, raw_text)
+        self._locked_box_slot: tuple[int, str, str | None, float, str] | None = None
+        self._locked_box_slot_hit_at: float | None = None
+        self._box_slot_lock_grace_seconds = 3.5
+        self._box_slot_lock_settle_seconds = 1.5
         # ------------------------------------------------------------ 决策源
         # box_ai=True：现有 OCR 路径；False：本地卡组策略（planner）。
         # planner 缺失时强制回退盒子，避免“选了本地却没有搜索器”把流程带崩。
@@ -365,6 +369,7 @@ class RecommendationFlow:
         self._prepared_entity_ids.clear()
         self._repeat_counts.clear()
         self._locked_box_slot = None
+        self._locked_box_slot_hit_at = None
         self._local_retry_key = None
         self._local_retry_count = 0
         self._clear_pending()
@@ -455,6 +460,7 @@ class RecommendationFlow:
                 proposed.turn_number, proposed.normalized_instruction
             ) != self._locked_box_slot[:2]:
                 self._locked_box_slot = None
+                self._locked_box_slot_hit_at = None
             if proposed.action == ActionKind.MULLIGAN:
                 return FlowStepResult(
                     FlowStepStatus.OBSERVE,
@@ -555,7 +561,7 @@ class RecommendationFlow:
                             FlowStepStatus.OBSERVE,
                             "awaiting_action_confirmation")
             adapted = self.adapter(proposed, fresh_state)
-            if self._box_slot_entity_changed(proposed, adapted):
+            if self._box_slot_entity_changed(proposed, adapted, evidence=evidence):
                 return FlowStepResult(
                     FlowStepStatus.OBSERVE,
                     "waiting_recommendation_update",
@@ -615,11 +621,19 @@ class RecommendationFlow:
                 )
                 and getattr(adapted, "source_entity_id", None) is not None
             ):
+                raw_lock_text = (
+                    getattr(evidence, "text", None)
+                    or getattr(proposed, "raw_instruction", None)
+                    or ""
+                )
                 self._locked_box_slot = (
                     proposed.turn_number,
                     proposed.normalized_instruction,
                     adapted.source_entity_id,
+                    self.clock(),
+                    str(raw_lock_text).strip(),
                 )
+                self._locked_box_slot_hit_at = None
             print(f"[执行] {self._execution_text(adapted, proposed)}")
             result = self.controller.execute(adapted.manual_action, fresh_state)
             if getattr(result, "cancelled", False):
@@ -1037,6 +1051,7 @@ class RecommendationFlow:
                 proposed.turn_number, proposed.normalized_instruction
             ) != self._locked_box_slot[:2]:
                 self._locked_box_slot = None
+                self._locked_box_slot_hit_at = None
             if proposed.action == ActionKind.MULLIGAN:
                 return None
             return proposed
@@ -1371,8 +1386,15 @@ class RecommendationFlow:
             return ResultStatus.WAITING_RECOMMENDATION
         return ResultStatus.UNCONFIRMED
 
-    def _box_slot_entity_changed(self, proposed, adapted) -> bool:
-        """Prevent replaying a stale box slot instruction onto a newly shifted card."""
+    def _box_slot_entity_changed(self, proposed, adapted, evidence=None) -> bool:
+        """Prevent replaying a stale box slot instruction onto a newly shifted card.
+
+        Releases automatically when:
+          1. Box's raw recommendation text (including card name) has explicitly changed; OR
+          2. Both the post-execution grace window (3.5s) and post-shift settle window (1.5s)
+             have elapsed while Box still stably recommends the same slot, avoiding an
+             infinite deadlock when the newly shifted card is legitimately the next play.
+        """
         if not self.box_ai or self._locked_box_slot is None:
             return False
         if proposed.action not in (
@@ -1381,7 +1403,7 @@ class RecommendationFlow:
             ActionKind.USE_LOCATION,
         ):
             return False
-        lock_turn, lock_instr, lock_entity = self._locked_box_slot
+        lock_turn, lock_instr, lock_entity, locked_at, lock_raw = self._locked_box_slot
         if (proposed.turn_number, proposed.normalized_instruction) != (
             lock_turn,
             lock_instr,
@@ -1389,7 +1411,31 @@ class RecommendationFlow:
             return False
         if lock_entity is None:
             return False
-        return getattr(adapted, "source_entity_id", None) != lock_entity
+        if getattr(adapted, "source_entity_id", None) == lock_entity:
+            return False
+        cur_raw = str(
+            (getattr(evidence, "text", None) if evidence is not None else None)
+            or getattr(proposed, "raw_instruction", None)
+            or ""
+        ).strip()
+        if lock_raw and cur_raw and cur_raw != lock_raw:
+            self._locked_box_slot = None
+            self._locked_box_slot_hit_at = None
+            return False
+        now = self.clock()
+        if self._locked_box_slot_hit_at is None:
+            self._locked_box_slot_hit_at = now
+        if (
+            (now - locked_at) >= self._box_slot_lock_grace_seconds
+            and (now - self._locked_box_slot_hit_at) >= self._box_slot_lock_settle_seconds
+        ):
+            self._locked_box_slot = None
+            self._locked_box_slot_hit_at = None
+            self._announce(
+                "[SYS] 槽位防连击保护期已过，盒子仍稳定推荐同号位新牌，继续执行"
+            )
+            return False
+        return True
 
     @staticmethod
     def _find_entity_in_state(state, entity_id):

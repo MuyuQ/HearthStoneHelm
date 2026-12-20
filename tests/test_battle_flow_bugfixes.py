@@ -132,6 +132,72 @@ def test_bug02_box_slot_lock_prevents_double_play_after_hand_shift():
     assert ctrl.executed == ["e6"]  # MUST NOT play e7!
 
 
+def test_bug02_box_slot_lock_releases_after_grace_or_raw_text_change():
+    now = [100.0]
+    rec_text = ["打出2号位法术"]
+    raw_text = ["打出2号位法术\n私藏魔杖"]
+    frame_hash = ["h1"]
+    hand = [
+        SimpleNamespace(entity_id=f"e{i}", card_id=f"C{i}", cardtype="SPELL", name=f"Card{i}", cost=1)
+        for i in range(1, 6)
+    ]
+    state = SimpleNamespace(is_my_turn=True, game_num_turns_in_play=14, my_hand_cards=hand)
+    rev = [20]
+
+    class _RawReader(_DummyReader):
+        def read(self, supplier, _crop):
+            supplier()
+            return SimpleNamespace(normalized_text=rec_text[0], lines=[], text=raw_text[0])
+
+        def read_frame(self, _frame, _crop):
+            return SimpleNamespace(normalized_text=rec_text[0], lines=[], text=raw_text[0])
+
+    def adapter(proposed, st):
+        card = st.my_hand_cards[proposed.source.index - 1]
+        return AdaptedAction(
+            PlayCardAction(proposed.source.index - 1, card.card_id, card.cardtype, hand_entity_id=card.entity_id),
+            source_entity_id=card.entity_id,
+            target_entity_id=None,
+            postcondition="hand_card_left",
+        )
+
+    # Case 1: Box explicitly updates raw card text -> immediate release without stalling.
+    ctrl1 = _DummyController()
+    flow1 = RecommendationFlow(
+        capture=_DummyCapture(lambda: frame_hash[0]),
+        reader=_RawReader(lambda: rec_text[0]),
+        parser=_DummyParser(ActionKind.PLAY_CARD, 2),
+        state_supplier=lambda: (state, rev[0]),
+        adapter=adapter,
+        validator=_DummyValidator(),
+        controller=ctrl1,
+        sleep=lambda _s: None,
+        clock=lambda: now[0],
+        box_ai=True,
+        waiting_update_timeout=0.0,
+    )
+    flow1.run_player_turn_step()
+    assert ctrl1.executed == ["e2"]
+
+    hand.pop(1)  # e2 leaves hand; e3 shifts into slot 2
+    rev[0] = 21
+    raw_text[0] = "打出2号位法术\n奥术弹幕"
+    flow1.run_player_turn_step()
+    assert ctrl1.executed == ["e2", "e3"]
+
+    # Case 2: Identical raw text (e.g. duplicate copy in hand) -> blocks briefly, then releases after grace+settle.
+    hand.pop(1)  # e3 leaves hand; e4 shifts into slot 2
+    rev[0] = 22
+    res_block = flow1.run_player_turn_step()
+    assert res_block.status == FlowStepStatus.OBSERVE
+    assert res_block.diagnostics == "waiting_recommendation_update"
+    assert ctrl1.executed == ["e2", "e3"]
+
+    now[0] += 4.0  # past both 3.5s grace and 1.5s settle
+    flow1.run_player_turn_step()
+    assert ctrl1.executed == ["e2", "e3", "e4"]
+
+
 def test_bug01_unconfirmed_pending_stops_after_max_retries_and_detects_turn_end():
     now = [0.0]
     turn_state = SimpleNamespace(
