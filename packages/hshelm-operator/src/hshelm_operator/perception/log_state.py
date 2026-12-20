@@ -67,10 +67,26 @@ def _resolve_player_entity_id(state, entity_string: str) -> tuple[str, bool]:
             return state.my_entity_id, True
         return state.oppo_entity_id, False
 
-    # 5. Learned in-game my_name fallback (for real BattleTag when opponent is UNKNOWN)
+    # 5. Learned in-game my_name fallback (for real BattleTag when opponent is UNKNOWN).
+    # CRITICAL: Only map an unrecognized `#` BattleTag to `my_entity_id` when our own
+    # real name is NOT yet known. Otherwise, when Hearthstone reveals the opponent's
+    # real BattleTag at concede/game-end (after logging `UNKNOWN HUMAN PLAYER` at
+    # `CREATE_GAME`), `TAG_CHANGE Entity=<Opponent>#1234 tag=PLAYSTATE value=LOST`
+    # would overwrite `my_entity`'s `PLAYSTATE=WON` with `LOST`!
     if state.my_name and text == state.my_name:
         return state.my_entity_id, True
-    if my_pid != "0" and oppo_logged and "UNKNOWN" in oppo_logged.upper() and "#" in text:
+    my_name_known = bool(
+        (my_logged and "UNKNOWN" not in my_logged.upper())
+        or _is_valid_configured_name(MY_NAME)
+        or (state.my_name and "UNKNOWN" not in state.my_name.upper())
+    )
+    if (
+        not my_name_known
+        and my_pid != "0"
+        and oppo_logged
+        and "UNKNOWN" in oppo_logged.upper()
+        and "#" in text
+    ):
         return state.my_entity_id, True
 
     return state.oppo_entity_id, False

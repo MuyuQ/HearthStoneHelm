@@ -222,6 +222,22 @@ def test_group_chat_empty_or_stale_my_name_tracks_my_turn(monkeypatch):
         log_state.update_state(st, turn_line)
         assert st.is_my_turn is True, f"MY_NAME={bad_name!r} failed to set is_my_turn=True"
 
+        # When opponent concedes/loses and Hearthstone reveals their real BattleTag
+        # (initially UNKNOWN HUMAN PLAYER), their PLAYSTATE=LOST must update oppo_entity,
+        # NOT overwrite my_entity's PLAYSTATE=WON!
+        for end_line in (
+            "D 12:53:44.3448750 GameState.DebugPrintPower() - TAG_CHANGE Entity=Nuyoah#5496 tag=PLAYSTATE value=CONCEDED \n",
+            "D 12:53:44.3448750 GameState.DebugPrintPower() - TAG_CHANGE Entity=哥的狂鼠贼坑#5367 tag=PLAYSTATE value=WON \n",
+            "D 12:53:44.3448750 GameState.DebugPrintPower() - TAG_CHANGE Entity=Nuyoah#5496 tag=PLAYSTATE value=LOST \n",
+        ):
+            parsed = log_state.parse_line(end_line)
+            assert parsed is not None
+            log_state.update_state(st, parsed)
+        assert st.my_entity.query_tag("PLAYSTATE") == "WON", f"MY_NAME={bad_name!r} overwrote my PLAYSTATE!"
+        assert st.oppo_entity.query_tag("PLAYSTATE") == "LOST"
+        assert st.my_name == "哥的狂鼠贼坑#5367"
+        assert st.oppo_name == "Nuyoah#5496"
+
 
 def test_training_worker_metric_scalar_handles_cuda_like_tensors():
     from hshelm_sim_pilot import training_worker
