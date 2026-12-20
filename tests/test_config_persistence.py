@@ -21,6 +21,31 @@ from engine import settings, state  # noqa: E402
 from hshelm_operator.perception import config as cfg_mod  # noqa: E402
 
 
+def test_default_log_root_uses_host_platform_when_no_installation_found(monkeypatch):
+    monkeypatch.setattr(cfg_mod, "HEARTHSTONE_LOG_ROOT", "")
+    monkeypatch.setattr(state.Path, "is_dir", lambda self: False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+
+    monkeypatch.setattr(state.sys, "platform", "win32")
+    assert state.detect_default_log_root() == r"C:\Program Files (x86)\Hearthstone\Logs"
+
+    monkeypatch.setenv("ProgramFiles(x86)", r"D:\Programs")
+    assert state.detect_default_log_root() == r"D:\Programs\Hearthstone\Logs"
+
+    monkeypatch.setattr(state.sys, "platform", "darwin")
+    assert state.detect_default_log_root() == "/Applications/Hearthstone/Logs"
+
+
+def test_detected_log_root_takes_precedence_over_platform_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(state.sys, "platform", "win32")
+    monkeypatch.setattr(cfg_mod, "HEARTHSTONE_LOG_ROOT", "")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    existing_logs = tmp_path / "Blizzard" / "Hearthstone" / "Logs"
+    existing_logs.mkdir(parents=True)
+
+    assert state.detect_default_log_root() == str(existing_logs)
+
+
 def test_load_config_never_overwrites_unreadable_existing_file(tmp_path, monkeypatch):
     cfg_path = tmp_path / "ui_config.json"
     broken_payload = '{"theme_mode": "dark", "strategy": '

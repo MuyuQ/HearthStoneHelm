@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { compareStableRelease } from '../src/releaseUpdates.ts';
 
 const require = createRequire(import.meta.url);
 for (const platform of ['darwin', 'win32']) {
@@ -31,4 +32,28 @@ test('packaged launches only ask for missing macOS permissions', () => {
   assert.equal(startupView('win32', {}), '');
   assert.equal(startupView('darwin', { accessibility: true, screen: true }), '');
   assert.equal(startupView('darwin', { accessibility: true, screen: false }), 'permissions=1');
+});
+
+const stable = {
+  tag_name: 'v1.10.0',
+  assets: [
+    { name: 'HearthStoneHelm-Setup-1.10.0-win-x64.exe' },
+    { name: 'HearthStoneHelm-1.10.0-arm64.dmg' },
+  ],
+};
+
+test('compares stable versions numerically and selects the platform installer', () => {
+  const windows = compareStableRelease('1.9.2', stable, 'win32');
+  assert.equal(windows.status, 'available');
+  assert.match(windows.installerUrl, /HearthStoneHelm-Setup-1\.10\.0-win-x64\.exe$/);
+  const mac = compareStableRelease('1.10.0-rc.1', stable, 'darwin');
+  assert.equal(mac.status, 'available');
+  assert.match(mac.installerUrl, /HearthStoneHelm-1\.10\.0-arm64\.dmg$/);
+  assert.equal(compareStableRelease('1.9.2', stable, 'other').installerUrl, undefined);
+});
+
+test('does not offer a downgrade or treat a pre-release as stable', () => {
+  assert.equal(compareStableRelease('1.10.0+local', stable, 'win32').status, 'current');
+  assert.equal(compareStableRelease('1.11.0', stable, 'win32').status, 'ahead');
+  assert.throws(() => compareStableRelease('1.9.0', { ...stable, prerelease: true }, 'win32'));
 });

@@ -476,8 +476,51 @@ def state_probe_points() -> list[dict]:
 
 
 # ---------------------------------------------------------------- 截屏 / 度量
+def _find_hearthstone_hwnd_win32() -> int:
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        for title in ("炉石传说", "Hearthstone"):
+            hwnd = int(user32.FindWindowW(None, title) or 0)
+            if hwnd and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
+                return hwnd
+    except Exception:
+        pass
+    return 0
+
+
+def _bring_window_foreground_win32(hwnd: int) -> None:
+    if not hwnd:
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        cur_fg = int(user32.GetForegroundWindow() or 0)
+        if cur_fg == hwnd:
+            return
+        cur_tid = int(kernel32.GetCurrentThreadId())
+        fg_tid = int(user32.GetWindowThreadProcessId(cur_fg, None) or 0) if cur_fg else 0
+        attached = False
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+    except Exception:
+        pass
+
+
 def _default_grabber(bounds: Optional[tuple[int, int, int, int]] = None):
-    """截取炉石所在显示器（多屏兼容），返回 PIL.Image（RGB）。"""
+    """截取炉石所在显示器（多屏兼容），返回 PIL.Image（RGB）。
+
+    Windows 上点击「校验区域」时「炉石星舵」窗口通常盖在炉石前面：
+    截屏前短暂将《炉石传说》切到前台（~0.18s），截完立即切回原窗口，
+    避免把控制面板自己截进去导致误报「绿框内没有检测到盒子面板」。
+    """
     import sys
     from hshelm_operator.viewport.display_mapping import monitor_bounds_for_window
     mon_box = tuple(int(v) for v in bounds) if bounds is not None else monitor_bounds_for_window()
@@ -487,7 +530,24 @@ def _default_grabber(bounds: Optional[tuple[int, int, int, int]] = None):
         rgb = grab_region_rgb(mon_box)
         return Image.fromarray(rgb)
     from PIL import ImageGrab
-    return ImageGrab.grab(bbox=mon_box, all_screens=True)
+    prev_hwnd = 0
+    switched = False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            prev_hwnd = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+            hs_hwnd = _find_hearthstone_hwnd_win32()
+            if hs_hwnd and hs_hwnd != prev_hwnd:
+                _bring_window_foreground_win32(hs_hwnd)
+                time.sleep(0.18)
+                switched = True
+        except Exception:
+            switched = False
+    try:
+        return ImageGrab.grab(bbox=mon_box, all_screens=True)
+    finally:
+        if switched and prev_hwnd:
+            _bring_window_foreground_win32(prev_hwnd)
 
 
 def _default_screen_metrics() -> tuple[int, int, int]:
@@ -577,10 +637,25 @@ def _expected(config) -> tuple[int, int, int]:
 
 
 # ---------------------------------------------------------------- 预览图
+def _rects_overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def _compact_region_label(label: str) -> str:
+    text = str(label or "").strip()
+    for sep in ("（", "("):
+        if sep in text:
+            head = text.split(sep, 1)[0].strip()
+            if head:
+                text = head
+    return text
+
+
 def draw_region_boxes(image, config=None, scale: float = 1.0,
                       skip_labels=(), skip_keys=(), mapping=None,
                       bounds=None, overrides=None,
-                      origin: tuple[int, int] = (0, 0)) -> list[dict]:
+                      origin: tuple[int, int] = (0, 0),
+                      compact_labels: bool = False) -> list[dict]:
     """在 PIL 图像上画出所有截图区域框 + 标签，并回填 in_bounds / screen_box。
 
     网页里的区域框预览图与屏幕上叠加的「校准」框共用这一份绘制逻辑，
@@ -624,6 +699,7 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
     skip_keys = set(skip_keys or ())
     overrides = dict(overrides or {})
     regions = screenshot_regions(config)
+    placed_label_rects: list[tuple[int, int, int, int]] = []
     for region in regions:
         region["label_drawn"] = False
         left, top, right, bottom = region["box"]
@@ -648,17 +724,21 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
                        width=int(region.get("width", 3)))
         if region["key"] in skip_labels:
             continue
-        # 标签同时给出两个口径：客户区相对坐标（配置里存的就是它）与换算后的
-        # 屏幕坐标。窗口不在原点时，"框画在哪"看后者，"配置对不对"看前者。
-        client_text = f"{left},{top},{right},{bottom}"
-        if tuple(screen_box) != (left, top, right, bottom):
-            position_text = (f"{client_text} → 屏幕"
-                             f"{s_left},{s_top},{s_right},{s_bottom}")
+        if compact_labels:
+            label = (_compact_region_label(region["label"])
+                     if font is not None else str(region["key"]))
         else:
-            position_text = client_text
-        label = (f"{region['label']} {position_text}"
-                 if font is not None else
-                 f"{region['key']} {position_text}")
+            # 标签同时给出两个口径：客户区相对坐标（配置里存的就是它）与换算后的
+            # 屏幕坐标。窗口不在原点时，"框画在哪"看后者，"配置对不对"看前者。
+            client_text = f"{left},{top},{right},{bottom}"
+            if tuple(screen_box) != (left, top, right, bottom):
+                position_text = (f"{client_text} → 屏幕"
+                                 f"{s_left},{s_top},{s_right},{s_bottom}")
+            else:
+                position_text = client_text
+            label = (f"{region['label']} {position_text}"
+                     if font is not None else
+                     f"{region['key']} {position_text}")
         text_draw = small if small is not None else font
         try:
             text_box = draw.textbbox((0, 0), label, font=text_draw)
@@ -666,22 +746,32 @@ def draw_region_boxes(image, config=None, scale: float = 1.0,
             text_height = text_box[3] - text_box[1]
         except Exception:
             text_width, text_height = len(label) * 7, 14
-        label_x = min(max(0, x0), max(0, width - text_width - 8))
+        label_x = min(max(3, x0), max(3, width - text_width - 8))
         if region.get("label_below"):
-            label_y = min(y1 + 4, max(0, height - text_height - 4))
+            label_y = min(y1 + 4, max(2, height - text_height - 4))
         else:
             label_y = y0 - text_height - 8
-            if label_y < 0:
+            if label_y < 2:
                 # 框贴着屏幕顶边（例如左上角的「AI胜率」浮动条）：标签挪到框
                 # 右边，别盖在框上——校准/对照时得看得见框里的东西。
                 if x1 + 6 + text_width + 3 <= width:
                     label_x = x1 + 6
-                    label_y = y0
+                    label_y = max(2, y0)
                 else:
-                    label_y = min(y0 + 4, max(0, height - text_height - 4))
-        draw.rectangle((label_x - 3, label_y - 2,
-                        label_x + text_width + 3, label_y + text_height + 3),
-                       fill=(0, 0, 0))
+                    label_y = min(y0 + 4, max(2, height - text_height - 4))
+        step = text_height + 6
+        cand_rect = (label_x - 3, label_y - 2, label_x + text_width + 3, label_y + text_height + 3)
+        if any(_rects_overlap(cand_rect, prev) for prev in placed_label_rects):
+            for offset in (step, -step, 2 * step, -2 * step, 3 * step, -3 * step):
+                ny = label_y + offset
+                if 2 <= ny <= max(2, height - text_height - 4):
+                    trial = (label_x - 3, ny - 2, label_x + text_width + 3, ny + text_height + 3)
+                    if not any(_rects_overlap(trial, prev) for prev in placed_label_rects):
+                        label_y = ny
+                        cand_rect = trial
+                        break
+        placed_label_rects.append(cand_rect)
+        draw.rectangle(cand_rect, fill=(0, 0, 0))
         draw.text((label_x, label_y), label, fill=color, font=text_draw)
         region["label_drawn"] = True
     return regions
@@ -769,11 +859,32 @@ def build_region_preview(config=None, grabber: Optional[Callable] = None,
     except Exception:
         mapping = None
 
-    # 4K 屏的整屏 JPEG 太大，超宽时等比缩小后再画（框坐标同步缩放）。
-    scale = min(1.0, float(max_width) / float(actual_width or 1))
+    # 4K / 高分屏窗口化时，若炉石窗口显著小于整屏，优先裁剪炉石客户区及周围
+    # 边距（留 80px 容纳外挂盒子面板），避免 75% 预览面积浪费在桌面壁纸上。
+    crop_origin = (int(mon_bounds[0]), int(mon_bounds[1])) if mon_bounds is not None else (0, 0)
+    if (
+        mon_bounds is not None
+        and mapping is not None
+        and mapping.width > 0
+        and mapping.height > 0
+        and (actual_width > mapping.width + 240 or actual_height > mapping.height + 240)
+    ):
+        pad = 80
+        ml, mt, mr, mb = (int(v) for v in mon_bounds)
+        cl = max(ml, int(mapping.screen_left) - pad)
+        ct = max(mt, int(mapping.screen_top) - pad)
+        cr = min(mr, int(mapping.screen_left + mapping.width) + pad)
+        cb = min(mb, int(mapping.screen_top + mapping.height) + pad)
+        if cr - cl >= mapping.width and cb - ct >= mapping.height:
+            image = image.crop((cl - ml, ct - mt, cr - ml, cb - mt))
+            crop_origin = (cl, ct)
+
+    view_width, view_height = image.size
+    # 超宽时等比缩小后再画（框坐标同步缩放）。
+    scale = min(1.0, float(max_width) / float(view_width or 1))
     if scale < 1.0:
-        image = image.resize((max(1, int(actual_width * scale)),
-                              max(1, int(actual_height * scale))),
+        image = image.resize((max(1, int(view_width * scale)),
+                              max(1, int(view_height * scale))),
                              Image.LANCZOS)
 
     draw = ImageDraw.Draw(image)
@@ -834,19 +945,20 @@ def build_region_preview(config=None, grabber: Optional[Callable] = None,
     # --- 逐个区域：是否在屏幕内 + 画框
     # 越界判定用**屏幕**范围（图像可能已被等比缩小，用图像尺寸会误报；多屏副屏用该屏真实原点）。
     if mon_bounds is not None:
-        origin = (int(mon_bounds[0]), int(mon_bounds[1]))
+        origin = crop_origin
         screen_bounds = (
-            origin[0],
-            origin[1],
-            origin[0] + max(actual_width, int(mon_bounds[2]) - origin[0]),
-            origin[1] + max(actual_height, int(mon_bounds[3]) - origin[1]),
+            int(mon_bounds[0]),
+            int(mon_bounds[1]),
+            int(mon_bounds[0]) + max(actual_width, int(mon_bounds[2]) - int(mon_bounds[0])),
+            int(mon_bounds[1]) + max(actual_height, int(mon_bounds[3]) - int(mon_bounds[1])),
         )
     else:
         origin = (0, 0)
         screen_bounds = (0, 0, max(actual_width, screen_width or actual_width),
                          max(actual_height, screen_height or actual_height))
     regions = draw_region_boxes(image, config, scale=scale, mapping=mapping,
-                                bounds=screen_bounds, origin=origin)
+                                bounds=screen_bounds, origin=origin,
+                                compact_labels=True)
     out_of_bounds = [r for r in regions if not r.get("in_bounds")]
     for region in out_of_bounds:
         screen_box = region.get("screen_box") or region["box"]

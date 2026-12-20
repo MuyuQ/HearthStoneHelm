@@ -1927,6 +1927,59 @@ def test_model_target_deck_inference_and_activation_auto_sync(tmp_path: Path, mo
     assert res_ext["synced_deck_name"] is None
 
 
+def test_list_models_preserves_pilot_root_and_skips_redundant_cold_verify(tmp_path: Path, monkeypatch):
+    """Real `list_models()` -> `activate_inference_model()` preserves `pilot_root` for deck sync
+    and skips redundant cold `start_client` when re-applying an already-active checkpoint."""
+    import json
+    from hshelm_operator.perception import config
+    from hshelm_sim_pilot.planner import HearthPilotPlanner
+    from hshelm_sim_pilot.training_service import HearthPilotTrainingService
+
+    fork_dir = tmp_path / "HSTF 主厨德 训练版"
+    (fork_dir / "exp" / "bin" / "Release" / "net10.0").mkdir(parents=True, exist_ok=True)
+    (fork_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
+    (fork_dir / "exp" / "autostone_advisor_bridge.py").write_text("# stub\n", encoding="utf-8")
+    (fork_dir / "exp" / "bin" / "Release" / "net10.0" / "Experiment.dll").write_bytes(b"MZstub")
+    (fork_dir / "exp" / "standard-decks-v3722.json").write_text(
+        json.dumps({"防战": "AAEC_WAR", "主厨德": "AAEC_DRU"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    ckpt = fork_dir / "checkpoints" / "zhuchude1219.pt"
+    ckpt.write_bytes(b"stub-pt")
+
+    cfg_path = tmp_path / "ui_config.json"
+    monkeypatch.setattr(config, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(config, "_UI_CONFIG_CACHE", None)
+    config.atomic_write_ui_config(
+        {
+            "strategy": "hearthpilot:防战",
+            "hearthpilot": {"pilot_root": str(fork_dir), "checkpoint": "zhuchude1219.pt"},
+        },
+        cfg_path,
+    )
+
+    svc = HearthPilotTrainingService(project_root=tmp_path)
+    listed = svc.list_models()
+    target = next(m for m in listed if m["id"] == "official:zhuchude1219.pt")
+    assert target["pilot_root"] == str(fork_dir.resolve())
+    assert target["primary_deck_label"] == "主厨德"
+    assert target["is_active_inference"] is True
+
+    start_calls = []
+    monkeypatch.setattr(
+        HearthPilotPlanner,
+        "start_client",
+        staticmethod(lambda paths: (start_calls.append(paths), SimpleNamespace(stop=lambda: None))[1]),
+    )
+    res = svc.activate_inference_model("official:zhuchude1219.pt")
+    assert res["ok"] is True
+    assert res["synced_deck_name"] == "主厨德"
+    assert res["synced_strategy"] == "hearthpilot:主厨德"
+    assert config.strategy_setting() == "hearthpilot:主厨德"
+    # Already-active checkpoint skips redundant ~20s cold start_client verification
+    assert start_calls == []
+
+
 def test_sync_decks_log_auto_follows_cross_class_queued_deck(tmp_path: Path):
     """When UI strategy is left on Warrior but Hearthstone queues Chef Druid, live Decks.log auto-follows."""
     from hshelm_sim_pilot.planner import (

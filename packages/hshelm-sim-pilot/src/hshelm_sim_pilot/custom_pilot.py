@@ -24,7 +24,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from .paths import resolve_workspace_roots
-from .planner import DEFAULT_PILOT_ROOT, _resolve_dotnet, list_checkpoints
+from .planner import DEFAULT_PILOT_ROOT, _resolve_dotnet, list_checkpoints, list_strategy_labels
 
 CUSTOM_PILOTS_REL = Path("data") / "custom_pilots"
 REGISTRY_FILENAME = "registry.json"
@@ -59,6 +59,106 @@ def detect_csharp_feature_diff(pilot_root: str | Path) -> bool:
         )
     except OSError:
         return False
+
+
+def _unique_deck_substring_match(text: str, deck_names: set[str]) -> Optional[str]:
+    cleaned = str(text or "").strip()
+    if not cleaned or "全池" in cleaned:
+        return None
+    hits = [d for d in deck_names if d and d in cleaned]
+    if not hits:
+        return None
+    maximal = [h for h in hits if not any(other != h and h in other for other in hits)]
+    return maximal[0] if len(maximal) == 1 else None
+
+
+def infer_pilot_root_target_deck(
+    pilot_root: str | Path | None,
+    *,
+    display_name: str = "",
+    checkpoint_name: str = "",
+    deck_names: Optional[set[str]] = None,
+) -> Optional[str]:
+    """Infer a single target HearthPilot deck name for a deck-specific custom engine fork.
+
+    Built-in official `vendor/HearthPilot/` is a general multi-deck engine and always
+    returns None. Custom forks (e.g. `HSTF 主厨德 训练版`) are matched via:
+    1. Unique deck directory under `<pilot_root>/train_decks/<deck>/` (excluding `_shared`).
+    2. Single-deck `<pilot_root>/exp/standard-decks.json`.
+    3. Unique maximal deck-name match against `display_name`, `<pilot_root>.name`, or checkpoint stem.
+    """
+    raw_root = str(pilot_root or "").strip()
+    if not raw_root:
+        return None
+    try:
+        root = Path(raw_root).expanduser().resolve()
+    except OSError:
+        return None
+    try:
+        if root == DEFAULT_PILOT_ROOT.resolve():
+            return None
+    except OSError:
+        pass
+
+    if deck_names is None:
+        try:
+            labels = list_strategy_labels(pilot_root=root if root.is_dir() else None)
+        except Exception:
+            labels = {}
+        deck_names = {
+            k.split(":", 1)[1].strip()
+            for k in labels
+            if isinstance(k, str) and k.startswith("hearthpilot:") and ":" in k
+        }
+    if not deck_names:
+        return None
+
+    # 1. Deck-specific prior directory: `<pilot_root>/train_decks/<deck_name>/`
+    train_decks_dir = root / "train_decks"
+    if train_decks_dir.is_dir():
+        matched_train_decks: set[str] = set()
+        try:
+            for child in sorted(train_decks_dir.iterdir()):
+                if not child.is_dir() or child.name.startswith((".", "_")):
+                    continue
+                if child.name in deck_names:
+                    matched_train_decks.add(child.name)
+                    continue
+                for cfg_name in ("prior.json", "mulligan.json"):
+                    cfg_file = child / cfg_name
+                    if cfg_file.is_file():
+                        try:
+                            meta = json.loads(cfg_file.read_text(encoding="utf-8"))
+                            declared = str(meta.get("deck") or "").strip()
+                            if declared in deck_names:
+                                matched_train_decks.add(declared)
+                                break
+                        except Exception:
+                            pass
+        except OSError:
+            pass
+        if len(matched_train_decks) == 1:
+            return next(iter(matched_train_decks))
+
+    # 2. Single-deck `exp/standard-decks.json`
+    std_decks_file = root / "exp" / "standard-decks.json"
+    if std_decks_file.is_file():
+        try:
+            raw_decks = json.loads(std_decks_file.read_text(encoding="utf-8"))
+            if isinstance(raw_decks, dict) and len(raw_decks) == 1:
+                only_deck = str(next(iter(raw_decks.keys()))).strip()
+                if only_deck in deck_names:
+                    return only_deck
+        except Exception:
+            pass
+
+    # 3. Unique deck-name substring in engine display name / folder name / checkpoint stem
+    ckpt_stem = Path(checkpoint_name).stem if checkpoint_name else ""
+    for text in (display_name, root.name, ckpt_stem):
+        matched = _unique_deck_substring_match(text, deck_names)
+        if matched:
+            return matched
+    return None
 
 
 def parse_git_source(raw_url: str, explicit_branch: str = "") -> tuple[str, str, str]:

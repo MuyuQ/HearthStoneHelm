@@ -290,7 +290,7 @@ def api_start(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         name = (cfg.get("name") or "").strip()
         log_root = (cfg.get("log_root") or "").strip()
         if not name:
-            return {"ok": False, "error": "请先填写用户 ID。"}
+            return {"ok": False, "error": "请先在作战中枢填写并保存战网昵称。"}
         if not log_root:
             return {"ok": False, "error": "请先填写炉石日志目录。"}
         if not os.path.isdir(log_root):
@@ -369,6 +369,24 @@ def api_stop(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     internal = bool(body.get("_resident_internal"))
     keep_schedule = bool(body.get("keep_schedule")) or internal
     mode = str(body.get("mode") or "now")
+    if mode == "cancel_after_game":
+        with state.CTRL.lock:
+            if state.CTRL.automation_thread is None:
+                return {"ok": False, "error": "当前没有正在运行的自动化。"}
+            fsm = state.CTRL.fsm
+            if state.CTRL.phase == "stopping":
+                state.CTRL.phase = "playing"
+            if state.CTRL.stopped_by == "user_after_game":
+                state.CTRL.stopped_by = None
+        try:
+            fsm.request_cancel_stop_after_game()
+        except Exception as exc:
+            return {"ok": False, "error": f"取消本局后停止失败：{exc}"}
+        if not internal:
+            resident.clear_manual_stop("用户取消本局后停止")
+        state.log("SYS", "已取消：本局对战结束后停止，自动化将继续运行。")
+        return {"ok": True, "message": "已取消本局后停止，自动化将继续运行"}
+
     if not internal:
         resident.request_pause("user_stop")
         resident.record_manual_stop("用户停止（本局结束后）" if mode == "after_game" else "用户停止自动化")

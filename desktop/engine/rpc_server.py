@@ -160,9 +160,14 @@ def dispatch_request(
                 return training.api_evaluation_report(_q_first(q, "id"))
             if path == "/api/models":
                 return training.api_models_list(), 200
+            if path == "/api/release/latest":
+                return system.api_check_release_update()
             return {"ok": False, "error": f"未知接口: GET {path}"}, 404
 
         if verb == "DELETE":
+            if path in ("/api/training/jobs", "/api/evaluation/jobs"):
+                kind = "training" if path == "/api/training/jobs" else "evaluation"
+                return training.api_update_job_list_record(kind, _q_first(q, "id"))
             if path == "/api/models":
                 return training.api_models_delete(_q_first(q, "id") or str(payload.get("id") or ""))
             if path == "/api/hearthpilot/engines":
@@ -170,6 +175,11 @@ def dispatch_request(
             return {"ok": False, "error": f"未知接口: DELETE {path}"}, 404
 
         if verb == "POST":
+            if path in ("/api/training/jobs/rename", "/api/evaluation/jobs/rename"):
+                kind = "training" if path == "/api/training/jobs/rename" else "evaluation"
+                return training.api_update_job_list_record(
+                    kind, str(payload.get("id") or ""), name=str(payload.get("name") or "")
+                )
             if path == "/api/config":
                 return settings.api_save_config(payload), 200
             if path == "/api/start":
@@ -222,6 +232,8 @@ def dispatch_request(
                 return settings.api_save_box_dom(payload), 200
             if path == "/api/box/launch":
                 return settings.api_launch_box(payload), 200
+            if path == "/api/box/quit":
+                return settings.api_quit_box(), 200
             if path == "/api/hs_window/align":
                 return settings.api_align_hs_window(payload), 200
             if path == "/api/selfcheck":
@@ -273,6 +285,8 @@ def dispatch_request(
                 )
             if path == "/api/models/prepare_export":
                 return training.api_models_prepare_export(payload)
+            if path == "/api/diagnostics/export":
+                return system.api_export_diagnostics()
             if path == "/api/plugins/mount_dir":
                 return plugins.api_plugins_mount_dir(payload)
             if path == "/api/plugins/import_zip":

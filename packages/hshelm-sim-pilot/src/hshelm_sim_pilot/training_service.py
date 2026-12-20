@@ -35,10 +35,11 @@ import threading
 import time
 import uuid
 import zipfile
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 
 from hshelm_operator.perception import config
 from hshelm_operator.core.log_tail import bounded_lines, bounded_log_text, log_page
+from .custom_pilot import infer_pilot_root_target_deck
 from .deck_utils import (
     decode_deckstring,
     list_builtin_decks,
@@ -68,6 +69,7 @@ from .training_worker import (
     EVENT_PREFIX,
     OPTIMIZER_STATE_FILENAME,
     RESUME_STATE_FILENAME,
+    _atomic_write_json,
 )
 
 OFFICIAL_RECOMMENDED_FILENAME = "hearthpilot-r12a-eotv3-mild-18k.pt"
@@ -79,6 +81,7 @@ DEEP_EVAL_FIRST_SEED = 6801000
 ROUND_MODEL_ID = re.compile(r"(run:[^:]+):round:([1-9][0-9]{0,3})")
 TRAINING_LOG_HISTORY = 600
 WORKER_EVENT_MAX_CHARS = 1024 * 1024
+JOB_LIST_METADATA = ".job-list.json"
 
 
 def _safe_filename(text: str, fallback: str = "hearthpilot-model") -> str:
@@ -227,22 +230,21 @@ def _detect_hardware_spec(
 
     if not torch_ok:
         try:
-            import torch
+            from .hardware import probe_torch_runtime_subprocess
 
-            torch_ok = True
-            torch_version = str(getattr(torch, "__version__", "")).split("+")[0]
-            torch_cuda_version = str(getattr(getattr(torch, "version", None), "cuda", None) or "")
-            if torch.cuda.is_available():
-                device = "cuda"
-                try:
-                    gpu_name = str(torch.cuda.get_device_name(0) or "CUDA GPU")
-                except Exception:
-                    gpu_name = "CUDA GPU"
-            elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-                device = "mps"
-                gpu_name = "Apple Metal (MPS)"
-            else:
-                device = "cpu"
+            sub_info = probe_torch_runtime_subprocess(force=force_subprocess_probe)
+            if sub_info.get("torch_ok"):
+                torch_ok = True
+                torch_version = str(sub_info.get("torch_version") or "").split("+")[0]
+                torch_cuda_version = str(sub_info.get("torch_cuda_version") or "")
+                if sub_info.get("cuda_ok"):
+                    device = "cuda"
+                    gpu_name = str(sub_info.get("gpu_name") or "CUDA GPU")
+                elif sub_info.get("mps_ok"):
+                    device = "mps"
+                    gpu_name = "Apple Metal (MPS)"
+                else:
+                    device = "cpu"
         except Exception:
             torch_ok = False
 
@@ -372,6 +374,7 @@ class HearthPilotTrainingService:
         self._cuda_upgraded: bool = False
         self._cuda_error: Optional[str] = None
         self._cuda_logs: list[str] = []
+        self._cuda_progress: dict[str, str | int | None] | None = None
         self._cuda_finished_at: Optional[float] = None
 
         # Active training job runtime state
@@ -621,6 +624,7 @@ class HearthPilotTrainingService:
                 "succeeded": self._cuda_ok,
                 "error": self._cuda_error,
                 "logs": list(self._cuda_logs),
+                "progress": self._cuda_progress,
                 "finished_at": self._cuda_finished_at,
             }
 
@@ -634,6 +638,7 @@ class HearthPilotTrainingService:
             self._cuda_ok = False
             self._cuda_error = None
             self._cuda_logs = []
+            self._cuda_progress = {"phase": "preparing", "downloaded_bytes": None, "total_bytes": None}
             self._cuda_finished_at = None
 
         boot_path = self._project_root / "scripts" / "env_bootstrap.py"
@@ -653,6 +658,10 @@ class HearthPilotTrainingService:
                 if len(self._cuda_logs) > 400:
                     self._cuda_logs = self._cuda_logs[-300:]
 
+        def _report_progress(phase: str, downloaded: int | None, total: int | None) -> None:
+            with self._cuda_lock:
+                self._cuda_progress = {"phase": phase, "downloaded_bytes": downloaded, "total_bytes": total}
+
         def _worker() -> None:
             try:
                 import importlib.util
@@ -669,6 +678,7 @@ class HearthPilotTrainingService:
                     mirror_cfg=mirror_cfg,
                     env=mod._augmented_env(),
                     emit=_emit,
+                    progress=_report_progress,
                 )
                 with self._cuda_lock:
                     self._cuda_ok = bool(ok)
@@ -819,6 +829,13 @@ class HearthPilotTrainingService:
             if not is_builtin:
                 default_name = f"引擎权重 · {pt.stem}"
             src_label = "官方模型" if is_builtin else "自定义引擎权重"
+            inferred_custom_deck = (
+                None
+                if is_builtin
+                else infer_pilot_root_target_deck(active_pilot_root, checkpoint_name=pt.name)
+            )
+            default_primary_deck = inferred_custom_deck or "内置 52 套标准卡组"
+            default_opp_label = "自定义引擎专属权重" if inferred_custom_deck else "全池均衡训练"
             existing = models_map.get(mid)
             if existing is None:
                 models_map[mid] = {
@@ -830,8 +847,8 @@ class HearthPilotTrainingService:
                     "checkpoint_path": str(pt.resolve()),
                     "pilot_root": "" if is_builtin else str(active_pilot_root),
                     "created_at": pt.stat().st_mtime,
-                    "primary_deck_label": "内置 52 套标准卡组",
-                    "opponent_label": "全池均衡训练",
+                    "primary_deck_label": default_primary_deck,
+                    "opponent_label": default_opp_label,
                     "rounds": 0,
                     "total_games": 0,
                     "run_dir": "",
@@ -848,6 +865,14 @@ class HearthPilotTrainingService:
                 expected_pilot_root = "" if is_builtin else str(active_pilot_root)
                 if existing.get("pilot_root", "") != expected_pilot_root:
                     existing["pilot_root"] = expected_pilot_root
+                    changed = True
+                if (
+                    inferred_custom_deck
+                    and existing.get("primary_deck_label") in ("", "内置 52 套标准卡组")
+                ):
+                    existing["primary_deck_label"] = inferred_custom_deck
+                    if existing.get("opponent_label") == "全池均衡训练":
+                        existing["opponent_label"] = default_opp_label
                     changed = True
 
         # 2. Discover any run directories with final.pt + run_meta.json not yet in index
@@ -949,6 +974,7 @@ class HearthPilotTrainingService:
                     "trainable": not is_portable,
                     "custom_layers": list(rec.get("custom_layers") or ()),
                     "checkpoint_path": str(ckpt_path),
+                    "pilot_root": rec_pilot_root,
                     "location_display": self._display_path(ckpt_path.parent if is_portable and ckpt_path.name == PORTABLE_MANIFEST_FILENAME else ckpt_path),
                     "filename": ckpt_path.parent.name if is_portable and ckpt_path.name == PORTABLE_MANIFEST_FILENAME else ckpt_path.name,
                     "size_bytes": size_bytes,
@@ -1245,10 +1271,29 @@ class HearthPilotTrainingService:
         if model.get("source") == "official" and not model.get("pilot_root") and model.get("source_label") == "官方模型":
             return None
 
+        pilot_root_raw = str(model.get("pilot_root") or "").strip()
+        if (
+            not pilot_root_raw
+            and ckpt_path is not None
+            and model.get("source_label") == "自定义引擎权重"
+            and ckpt_path.parent.name == "checkpoints"
+        ):
+            pilot_root_raw = str(ckpt_path.parent.parent)
+
+        if pilot_root_raw:
+            inferred_from_engine = infer_pilot_root_target_deck(
+                pilot_root_raw,
+                display_name=str(model.get("display_name") or ""),
+                checkpoint_name=ckpt_path.name if ckpt_path else "",
+                deck_names=deck_names,
+            )
+            if inferred_from_engine in deck_names:
+                return inferred_from_engine
+
         candidates = [
             str(model.get("display_name") or "").strip(),
             ckpt_path.stem if ckpt_path else "",
-            Path(str(model.get("pilot_root") or "")).name if model.get("pilot_root") else "",
+            Path(pilot_root_raw).name if pilot_root_raw else "",
         ]
         for text in candidates:
             if not text:
@@ -1291,17 +1336,25 @@ class HearthPilotTrainingService:
         with self._model_switch_lock:
             if not ckpt_path.is_file():
                 raise ValueError("所选权重已被删除，请重新选择。")
-            from hshelm_operator.actuator import fsm_action as FSM_action
+            FSM_action = sys.modules.get("hshelm_operator.actuator.fsm_action")
 
-            engine = getattr(FSM_action, "_decision_engine", None)
+            engine = getattr(FSM_action, "_decision_engine", None) if FSM_action is not None else None
             reloaded = None
             if engine is not None:
                 reloaded = engine.reload_checkpoint(str(ckpt_path), on_ready=save_checkpoint_selection)
             else:
-                # Verify the same bridge and device used for inference even while the cockpit is idle.
-                paths = {**resolve_hearthpilot_paths(), "checkpoint": ckpt_path}
-                candidate = HearthPilotPlanner.start_client(paths)
-                candidate.stop()
+                cur_paths = resolve_hearthpilot_paths()
+                cur_ckpt = (
+                    Path(cur_paths["checkpoint"]).resolve()
+                    if cur_paths.get("checkpoint") and Path(cur_paths["checkpoint"]).is_file()
+                    else None
+                )
+                already_active = bool(target.get("is_active_inference")) and cur_ckpt == ckpt_path
+                if not already_active:
+                    # Verify the same bridge and device used for inference even while the cockpit is idle.
+                    paths = {**cur_paths, "checkpoint": ckpt_path}
+                    candidate = HearthPilotPlanner.start_client(paths)
+                    candidate.stop()
                 save_checkpoint_selection()
 
             synced_deck_name: Optional[str] = None
@@ -3360,6 +3413,60 @@ class HearthPilotTrainingService:
         except Exception:
             pass
 
+    # ------------------------------------------------------------------ Job History
+    @staticmethod
+    def _read_job_list_metadata(job_dir: Path) -> dict[str, Any]:
+        try:
+            data = json.loads((job_dir / JOB_LIST_METADATA).read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def update_job_list_record(
+        self,
+        kind: Literal["training", "evaluation"],
+        job_id: str,
+        *,
+        name: str | None = None,
+    ) -> None:
+        clean_id = job_id.strip()
+        title = name.strip() if name is not None else None
+        if title is not None and (not title or len(title) > 64):
+            raise ValueError("任务名称须为 1 到 64 个字符。")
+        if not clean_id or clean_id in (".", "..") or "/" in clean_id or "\\" in clean_id:
+            raise ValueError("任务 ID 无效。")
+
+        if not self._job_start_lock.acquire(blocking=False):
+            raise RuntimeError("有任务正在启动，请稍候再操作。")
+        try:
+            with self._lock:
+                is_training = kind == "training"
+                root = (self._runs_dir if is_training else self._evals_dir).resolve()
+                job_dir = root / clean_id
+                if job_dir.resolve() != job_dir or job_dir.parent != root or not job_dir.is_dir():
+                    raise ValueError("未找到指定任务。")
+                required_files = ("run_meta.json",) if is_training else ("job.json", "eval_report.json")
+                if not any((job_dir / filename).is_file() for filename in required_files):
+                    raise ValueError("未找到指定任务。")
+                proc = self._train_proc if is_training else self._eval_proc
+                live = self._train_state if is_training else self._eval_state
+                live_id = live.get("run_id" if is_training else "eval_id")
+                if live_id and job_dir == root / str(live_id) and (proc is not None or live.get("status") == "running"):
+                    raise RuntimeError("任务正在运行，请等它结束后再操作。")
+
+                metadata = self._read_job_list_metadata(job_dir)
+                if metadata.get("deleted"):
+                    if title is None:
+                        return
+                    raise ValueError("该任务记录已删除。")
+                if title is None:
+                    metadata["deleted"] = True
+                else:
+                    metadata["display_name"] = title
+                _atomic_write_json(job_dir / JOB_LIST_METADATA, metadata)
+        finally:
+            self._job_start_lock.release()
+
     # ------------------------------------------------------------------ Training Jobs List & Logs
     def list_training_jobs(self) -> list[dict[str, Any]]:
         status_labels = {
@@ -3413,6 +3520,9 @@ class HearthPilotTrainingService:
                 is_live_running = is_live_run and (
                     active_proc_running or active_state.get("status") == "running"
                 )
+                list_metadata = self._read_job_list_metadata(run_dir)
+                if list_metadata.get("deleted") and not is_live_running:
+                    continue
 
                 mode = str(job_spec.get("mode") or meta.get("mode") or "online").strip().lower()
                 device = str(
@@ -3531,7 +3641,8 @@ class HearthPilotTrainingService:
                     "run_id": run_id,
                     "model_id": model_id,
                     "display_name": str(
-                        (active_state.get("model_name") if is_live_run and active_state.get("model_name") else None)
+                        list_metadata.get("display_name")
+                        or (active_state.get("model_name") if is_live_run and active_state.get("model_name") else None)
                         or meta.get("display_name")
                         or run_id
                     ),
@@ -3649,6 +3760,9 @@ class HearthPilotTrainingService:
                 is_live_running = is_live_eval and (
                     active_proc_running or active_eval.get("status") == "running"
                 )
+                list_metadata = self._read_job_list_metadata(eval_dir)
+                if list_metadata.get("deleted") and not is_live_running:
+                    continue
 
                 games_per_model = int(
                     (report or {}).get("games_per_model")
@@ -3698,6 +3812,7 @@ class HearthPilotTrainingService:
 
                 jobs.append({
                     "eval_id": eval_id,
+                    "display_name": str(list_metadata.get("display_name") or ""),
                     "status": status,
                     "status_label": status_labels.get(status, status),
                     "is_live_eval": is_live_eval,

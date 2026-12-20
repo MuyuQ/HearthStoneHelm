@@ -30,11 +30,28 @@ def ai_win_rate_regions(fsm) -> tuple:
 
 def concede_detection_state(fsm) -> dict:
     cfg = fsm._load_concede_config()
+    rate = fsm._concede_last_rate
+    uses_box = True
+    uses_box_fn = getattr(fsm, "uses_box_ai", None)
+    if callable(uses_box_fn):
+        try:
+            uses_box = bool(uses_box_fn())
+        except Exception:
+            uses_box = True
+    if not uses_box:
+        engine_reader = getattr(fsm, "decision_engine_win_rate", None)
+        if callable(engine_reader):
+            try:
+                pilot_rate = engine_reader()
+                if pilot_rate is not None:
+                    rate = float(pilot_rate)
+            except Exception:
+                pass
     return {
         "enabled": bool(cfg["enabled"]),
         "threshold": float(cfg["threshold"]),
         "rounds": int(cfg["rounds"]),
-        "rate": fsm._concede_last_rate,
+        "rate": rate,
         "streak": int(fsm._concede_streak),
         "checked_turn": fsm._concede_last_check,
         "triggered": bool(fsm._concede_triggered),
@@ -199,13 +216,55 @@ def concede_guard_reason(fsm, snapshot):
     return None
 
 
+def _sample_box_win_rate_passive(fsm, turn: int) -> None:
+    """Populate `fsm._concede_last_rate` for overlay/dashboard display even when auto-concede is OFF."""
+    if turn <= 0:
+        return
+    now = time.monotonic()
+    last_turn = getattr(fsm, "_passive_winrate_turn", None)
+    last_at = float(getattr(fsm, "_passive_winrate_at", 0.0) or 0.0)
+    if last_turn == turn and fsm._concede_last_rate is not None and (now - last_at) < 4.0:
+        return
+    if (now - last_at) < 2.5:
+        return
+    fsm._passive_winrate_at = now
+    try:
+        rate = fsm.read_ai_win_rate()
+    except Exception:
+        rate = None
+    if rate is not None:
+        fsm._concede_last_rate = rate
+        fsm._concede_last_check = turn
+        fsm._passive_winrate_turn = turn
+
+
 def maybe_concede(fsm, snapshot) -> bool:
     if fsm._concede_triggered:
         return False
+    turn = getattr(snapshot, "game_num_turns_in_play", 0)
+    uses_box = True
+    uses_box_fn = getattr(fsm, "uses_box_ai", None)
+    if callable(uses_box_fn):
+        try:
+            uses_box = bool(uses_box_fn())
+        except Exception:
+            uses_box = True
     cfg = fsm._load_concede_config()
     if not cfg["enabled"]:
+        if uses_box:
+            _sample_box_win_rate_passive(fsm, turn)
+        else:
+            engine_reader = getattr(fsm, "decision_engine_win_rate", None)
+            if callable(engine_reader):
+                try:
+                    pilot_rate = engine_reader()
+                    if pilot_rate is not None:
+                        fsm._concede_last_rate = float(pilot_rate)
+                        if turn > 0:
+                            fsm._concede_last_check = turn
+                except Exception:
+                    pass
         return False
-    turn = getattr(snapshot, "game_num_turns_in_play", 0)
     if turn == fsm._concede_last_turn:
         return False
     guard = fsm._concede_guard_reason(snapshot)
@@ -214,13 +273,6 @@ def maybe_concede(fsm, snapshot) -> bool:
         fsm._concede_streak = 0
         fsm.manual_controller.output(f"[SYS] 自动投降检测：{guard}。")
         return False
-    uses_box = True
-    uses_box_fn = getattr(fsm, "uses_box_ai", None)
-    if callable(uses_box_fn):
-        try:
-            uses_box = bool(uses_box_fn())
-        except Exception:
-            uses_box = True
     if not uses_box:
         turn_reader = getattr(fsm, "decision_engine_win_rate_for_turn", None)
         rate = turn_reader(turn) if callable(turn_reader) else fsm.read_ai_win_rate()

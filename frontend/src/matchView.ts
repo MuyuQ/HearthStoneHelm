@@ -112,16 +112,20 @@ export function matchView(status: StatusSnapshot | null, logs: LogEntry[]) {
       { allowBoxFallback: isBoxMode },
     );
   }
+  const lastPlanWinProb = plan.winProb;
   if (opponent || (match.turn && plan.turn && plan.turn !== match.turn)) plan = parseLatestStrategy([]);
-  if (isBoxMode && !opponent && plan.winProb == null) {
-    const domWinRate = status.box_context?.connected !== false ? status.box_context?.win_rate : null;
+  if (!match.mulligan && plan.winProb == null) {
+    const domWinRate =
+      isBoxMode && status.box_context?.connected !== false ? status.box_context?.win_rate : null;
     const concedeWinRate = status.concede_detect?.rate;
     const fallbackWinRate =
       typeof domWinRate === 'number' && Number.isFinite(domWinRate) && domWinRate >= 0 && domWinRate <= 100
         ? domWinRate
         : typeof concedeWinRate === 'number' && Number.isFinite(concedeWinRate) && concedeWinRate >= 0 && concedeWinRate <= 100
           ? concedeWinRate
-          : null;
+          : typeof lastPlanWinProb === 'number' && Number.isFinite(lastPlanWinProb) && lastPlanWinProb >= 0 && lastPlanWinProb <= 100
+            ? lastPlanWinProb
+            : null;
     if (fallbackWinRate !== null) {
       plan = { ...plan, winProb: fallbackWinRate };
     }

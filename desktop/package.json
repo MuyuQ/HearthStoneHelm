@@ -23,7 +23,10 @@
   "pnpm": {
     "onlyBuiltDependencies": [
       "electron"
-    ]
+    ],
+    "patchedDependencies": {
+      "app-builder-lib@25.1.8": "patches/app-builder-lib@25.1.8.patch"
+    }
   },
   "build": {
     "appId": "com.hearthstonehelm.desktop",
@@ -168,7 +171,8 @@
     },
     "portable": {
       "artifactName": "HearthStoneHelm-Portable-${version}-win-x64.exe",
-      "requestExecutionLevel": "user"
+      "requestExecutionLevel": "user",
+      "unpackDirName": false
     },
     "directories": {
       "output": "release"

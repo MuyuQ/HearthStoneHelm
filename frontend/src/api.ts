@@ -327,8 +327,11 @@ export const api = {
     requestJson<ApiResult>(
       '/api/box/launch',
       { method: 'POST', body: JSON.stringify({ mode, restart_if_running: restartIfRunning }) },
-      35000
+      // 旧端口恢复、旧进程退出和新实例启动依次最多等待 6、6、25 秒。
+      45000
     ),
+
+  quitBox: () => requestJson<ApiResult>('/api/box/quit', { method: 'POST' }),
 
   alignHearthstoneWindow: (width = 1920, height = 1080) =>
     requestJson<ApiResult>('/api/hs_window/align', { method: 'POST', body: JSON.stringify({ width, height }) }),
@@ -353,7 +356,7 @@ export const api = {
   setAdvisor: (enabled: boolean, strategy: string) =>
     requestJson<ApiResult>('/api/advisor', { method: 'POST', body: JSON.stringify({ enabled, strategy }) }),
 
-  stop: (mode: 'now' | 'after_game') =>
+  stop: (mode: 'now' | 'after_game' | 'cancel_after_game') =>
     requestJson<ApiResult>('/api/stop', { method: 'POST', body: JSON.stringify({ mode }) }, 3500),
 
   cancelAll: () =>
@@ -411,7 +414,7 @@ export const api = {
     requestJson<ApiResult>('/api/resident', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
 
   saveHearthPilot: (cfg: Record<string, unknown>) =>
-    requestJson<ApiResult>('/api/hearthpilot', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }),
+    requestJson<ApiResult>('/api/hearthpilot', { method: 'POST', body: JSON.stringify({ ...cfg, hot: true }) }, 60000),
 
   listCustomPilotEngines: () =>
     requestJson<{
@@ -431,6 +434,8 @@ export const api = {
     custom_engines?: import('./types').CustomPilotEngineItem[];
     built?: boolean;
     build_warning?: string;
+    synced_strategy?: string | null;
+    synced_deck_name?: string | null;
   }> => {
     const nativePath = typeof window !== 'undefined' ? window.hsDesktop?.getPathForFile?.(file) || '' : '';
     if (nativePath) {
@@ -481,6 +486,8 @@ export const api = {
       custom_engines?: import('./types').CustomPilotEngineItem[];
       built?: boolean;
       build_warning?: string;
+      synced_strategy?: string | null;
+      synced_deck_name?: string | null;
     }>(
       '/api/hearthpilot/engines/clone_git',
       { method: 'POST', body: JSON.stringify(payload) },
@@ -506,6 +513,8 @@ export const api = {
       message?: string;
       error?: string;
       custom_engines?: import('./types').CustomPilotEngineItem[];
+      synced_strategy?: string | null;
+      synced_deck_name?: string | null;
     }>(
       '/api/hearthpilot/engines/activate',
       { method: 'POST', body: JSON.stringify({ id }) },
@@ -586,6 +595,15 @@ export const api = {
 
   getTrainingJobs: (signal?: AbortSignal) =>
     requestJson<{ ok: boolean; jobs: TrainingJobSummary[] }>('/api/training/jobs', { signal }, 8000),
+
+  renameJob: (kind: 'training' | 'evaluation', id: string, name: string) =>
+    requestJson<ApiResult>(`/api/${kind}/jobs/rename`, {
+      method: 'POST',
+      body: JSON.stringify({ id, name }),
+    }),
+
+  deleteJob: (kind: 'training' | 'evaluation', id: string) =>
+    requestJson<ApiResult>(`/api/${kind}/jobs?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getTrainingJobLogs: (runId: string, limit = 300) =>
     requestJson<{ ok: boolean; run_id: string; lines: TrainingLogLine[]; error?: string }>(
@@ -734,7 +752,7 @@ export const api = {
       synced_strategy?: string | null;
       synced_deck_name?: string | null;
       error?: string;
-    }>('/api/models/activate', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }),
+    }>('/api/models/activate', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }, 90000),
 
   revertToOfficialModel: () =>
     requestJson<{
@@ -744,10 +762,32 @@ export const api = {
       synced_strategy?: string | null;
       synced_deck_name?: string | null;
       error?: string;
-    }>('/api/models/revert_official', { method: 'POST', body: '{}' }),
+    }>('/api/models/revert_official', { method: 'POST', body: '{}' }, 90000),
 
   revealModelInFinder: (modelId: string) =>
     requestJson<ApiResult>('/api/models/reveal', { method: 'POST', body: JSON.stringify({ model_id: modelId }) }),
+
+  exportDiagnostics: () =>
+    requestJson<{
+      ok: boolean;
+      path?: string;
+      dir?: string;
+      name?: string;
+      message?: string;
+      redactions?: number;
+      error?: string;
+    }>('/api/diagnostics/export', { method: 'POST', body: '{}' }, 30000),
+
+  checkReleaseUpdate: () =>
+    requestJson<{
+      ok: boolean;
+      tag_name?: string;
+      release_url?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+      assets?: { name: string }[];
+      error?: string;
+    }>('/api/release/latest', undefined, 12000),
 
   importModelFile: async (
     file: File,

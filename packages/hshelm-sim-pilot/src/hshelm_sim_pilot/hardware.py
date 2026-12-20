@@ -2,13 +2,116 @@
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import subprocess
+import sys
+import threading
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from .paths import resolve_dotnet_cli
+
+_TORCH_PROBE_LOCK = threading.Lock()
+_TORCH_PROBE_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def invalidate_torch_probe_cache() -> None:
+    """Clear cached subprocess torch/CUDA probe results (e.g. after CUDA upgrade)."""
+    with _TORCH_PROBE_LOCK:
+        _TORCH_PROBE_CACHE.clear()
+
+
+def probe_torch_runtime_subprocess(
+    py_exe: str | None = None,
+    *,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Probe PyTorch / CUDA / MPS / bf16 in a short-lived subprocess and cache the result.
+
+    Avoids initializing a permanent ~600-800 MB CUDA driver context inside the
+    long-running desktop control backend process (actual GPU inference runs in
+    the dedicated advisor / training worker subprocess).
+    """
+    exe = str(py_exe or sys.executable)
+    if not force:
+        with _TORCH_PROBE_LOCK:
+            cached = _TORCH_PROBE_CACHE.get(exe)
+            if cached is not None:
+                return dict(cached)
+
+    result: dict[str, Any] = {
+        "torch_ok": False,
+        "torch_version": "",
+        "torch_cuda_version": "",
+        "cuda_ok": False,
+        "mps_ok": False,
+        "bf16_ok": False,
+        "gpu_name": "",
+        "gpu_vram_mb": 0,
+    }
+    code = (
+        "import json\n"
+        "out = {\n"
+        "  'torch_ok': False, 'torch_version': '', 'torch_cuda_version': '',\n"
+        "  'cuda_ok': False, 'mps_ok': False, 'bf16_ok': False,\n"
+        "  'gpu_name': '', 'gpu_vram_mb': 0,\n"
+        "}\n"
+        "try:\n"
+        "  import torch\n"
+        "  out['torch_ok'] = True\n"
+        "  out['torch_version'] = str(getattr(torch, '__version__', ''))\n"
+        "  out['torch_cuda_version'] = str(getattr(getattr(torch, 'version', None), 'cuda', None) or '')\n"
+        "  cuda_ok = bool(torch.cuda.is_available())\n"
+        "  out['cuda_ok'] = cuda_ok\n"
+        "  if cuda_ok:\n"
+        "    try:\n"
+        "      out['gpu_name'] = str(torch.cuda.get_device_name(0) or 'CUDA GPU')\n"
+        "    except Exception:\n"
+        "      out['gpu_name'] = 'CUDA GPU'\n"
+        "    try:\n"
+        "      props = torch.cuda.get_device_properties(0)\n"
+        "      out['gpu_vram_mb'] = int(getattr(props, 'total_memory', 0) // (1024 * 1024))\n"
+        "    except Exception:\n"
+        "      pass\n"
+        "    try:\n"
+        "      out['bf16_ok'] = bool(getattr(torch.cuda, 'is_bf16_supported', lambda: False)())\n"
+        "    except Exception:\n"
+        "      pass\n"
+        "  mps_backend = getattr(torch.backends, 'mps', None)\n"
+        "  out['mps_ok'] = bool(mps_backend is not None and mps_backend.is_available())\n"
+        "except Exception:\n"
+        "  pass\n"
+        "print(json.dumps(out))\n"
+    )
+    try:
+        kwargs: dict[str, Any] = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        proc = subprocess.run(
+            [exe, "-c", code],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **kwargs,
+        )
+        if proc.returncode == 0:
+            for line in reversed((proc.stdout or "").splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict):
+                        result.update(parsed)
+                        break
+    except Exception:
+        pass
+
+    with _TORCH_PROBE_LOCK:
+        _TORCH_PROBE_CACHE[exe] = dict(result)
+    return result
 
 
 @dataclass(frozen=True)
@@ -118,30 +221,15 @@ def probe_hardware_acceleration() -> HardwareProbeResult:
     arch = platform.machine().lower()
     dotnet_ok, dotnet_path, dotnet_sdks = _probe_dotnet()
 
-    torch_ok = False
-    torch_ver = ""
-    cuda_ok = False
-    mps_ok = False
-    bf16_ok = False
-    gpu_name = ""
-    gpu_vram_mb = 0
+    torch_info = probe_torch_runtime_subprocess()
+    torch_ok = bool(torch_info.get("torch_ok"))
+    torch_ver = str(torch_info.get("torch_version") or "")
+    cuda_ok = bool(torch_info.get("cuda_ok"))
+    mps_ok = bool(torch_info.get("mps_ok"))
+    bf16_ok = bool(torch_info.get("bf16_ok"))
+    gpu_name = str(torch_info.get("gpu_name") or "")
+    gpu_vram_mb = int(torch_info.get("gpu_vram_mb") or 0)
     gpu_driver = ""
-
-    try:
-        import torch  # type: ignore[import-not-found]
-
-        torch_ok = True
-        torch_ver = str(getattr(torch, "__version__", ""))
-        cuda_ok = bool(torch.cuda.is_available())
-        if cuda_ok:
-            gpu_name = str(torch.cuda.get_device_name(0))
-            props = torch.cuda.get_device_properties(0)
-            gpu_vram_mb = int(getattr(props, "total_memory", 0) // (1024 * 1024))
-            bf16_ok = bool(getattr(torch.cuda, "is_bf16_supported", lambda: False)())
-        mps_backend = getattr(torch.backends, "mps", None)
-        mps_ok = bool(mps_backend is not None and mps_backend.is_available())
-    except Exception:
-        pass
 
     smi_name, smi_vram, smi_driver = _probe_nvidia_smi()
     if smi_name and not gpu_name:

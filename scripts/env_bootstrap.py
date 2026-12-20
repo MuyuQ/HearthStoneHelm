@@ -954,6 +954,7 @@ def install_windows_cuda_torch(
     mirror_cfg: dict[str, Any],
     env: dict[str, str],
     emit: Callable[[str], None],
+    progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> bool:
     """Install CUDA on request into user data (packaged) or the development venv."""
     if not IS_WIN:
@@ -965,7 +966,7 @@ def install_windows_cuda_torch(
 
     if os.getenv("HSHELM_RUNTIME"):
         from cuda_runtime import install
-        return install(project_root, _stream_command, emit, mirror=mirror_cfg.get("key", "tuna"))
+        return install(project_root, _stream_command, emit, mirror=mirror_cfg.get("key", "tuna"), progress=progress)
 
     from cuda_runtime import _run_cuda_smoke, probe_nvidia_gpu_details, select_cuda_plan
 
@@ -996,6 +997,8 @@ def install_windows_cuda_torch(
 
     last_rc = 1
     for idx_url in plan["indexes"]:
+        if progress is not None:
+            progress("downloading", None, None)
         emit(f"[CUDA] 正在从 {idx_url} 拉取并安装 {plan['tag'].upper()} 版 PyTorch (torch>=2.3)…")
         last_rc = _stream_command(
             [
@@ -1021,6 +1024,8 @@ def install_windows_cuda_torch(
     if last_rc != 0:
         raise RuntimeError(f"安装 {plan['tag'].upper()} 版 PyTorch 失败（退出码 {last_rc}）。")
 
+    if progress is not None:
+        progress("verifying", None, None)
     _, pilot_ok_after, _, pilot_detail_after, torch_meta_after = _check_venv_packages(project_root, venv_py, env)
     if not (pilot_ok_after and torch_meta_after.get("cuda_available")):
         raise RuntimeError(f"CUDA 版 PyTorch 安装完成但未能启用 CUDA：{pilot_detail_after}")

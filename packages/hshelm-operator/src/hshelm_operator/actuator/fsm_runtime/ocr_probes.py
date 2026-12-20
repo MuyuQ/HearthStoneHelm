@@ -92,6 +92,40 @@ def box_dom_text_hint(fsm) -> str:
         return "盒子 DOM 读取失败"
 
 
+_TASKLIST_ONLY_GRACE_SECONDS = 10.0
+
+
+def ocr_backend_is_cold_paddle(fsm) -> bool:
+    """Return True when probing OCR would block ~15-40s cold-loading Windows PaddleOCR.
+
+    macOS uses instant native Apple Vision (`_use_apple_vision=True`) and Box modes
+    already have `backend.engine` initialized; Windows HearthPilot mode does not need
+    PaddleOCR for Mulligan or PowerTaskList turn readiness and must not freeze the
+    Mulligan rope cold-loading it.
+    """
+    if sys.platform == "darwin":
+        return False
+    reader = getattr(fsm, "mulligan_reader", None) or getattr(fsm, "recommendation_reader", None)
+    backend = getattr(reader, "backend", None)
+    if backend is None:
+        return False
+    if getattr(backend, "_use_apple_vision", False):
+        return False
+    return getattr(backend, "engine", None) is None and getattr(backend, "engine_factory", None) is None
+
+
+def _hearthpilot_has_task_list_stream(fsm) -> bool:
+    if getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True):
+        return False
+    try:
+        getter = getattr(fsm, "get_decision_engine", None)
+        engine = getter() if callable(getter) else None
+        tracker = getattr(engine, "tracker", None)
+        return bool(tracker is not None and getattr(tracker, "has_task_list_stream", False))
+    except Exception:
+        return False
+
+
 def _hearthpilot_tasklist_turn_ready(fsm) -> bool:
     """In HearthPilot mode, PowerTaskList.DebugPrintPower directly reports when client animations finish into MAIN_ACTION."""
     if getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True):
@@ -139,6 +173,19 @@ def player_turn_ready(fsm, snapshot) -> bool:
         fsm._on_player_turn_became_ready(snapshot, probe_key)
         return True
     now = fsm.time.monotonic()
+    # In Windows HearthPilot mode with active PowerTaskList streaming, wait for client
+    # animations via PowerTaskList rather than triggering a ~35s cold PaddleOCR load on T2.
+    if (
+        not getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True)
+        and _hearthpilot_has_task_list_stream(fsm)
+        and ocr_backend_is_cold_paddle(fsm)
+    ):
+        if getattr(fsm, "_turn_tasklist_wait_key", None) != probe_key:
+            fsm._turn_tasklist_wait_key = probe_key
+            fsm._turn_tasklist_wait_started_at = now
+        started_at = float(getattr(fsm, "_turn_tasklist_wait_started_at", now) or now)
+        if now - started_at < _TASKLIST_ONLY_GRACE_SECONDS:
+            return False
     if fsm._turn_ready_probe_key != probe_key:
         fsm._turn_ready_probe_key = probe_key
         fsm._turn_ready_next_probe_at = now
@@ -239,6 +286,12 @@ def confirm_button_present(fsm) -> bool:
             return True
         if not fsm._box_dom_ocr_fallback:
             return False
+    if (
+        not getattr(getattr(fsm, "recommendation_flow", None), "box_ai", True)
+        and getattr(getattr(fsm, "log_state", None), "available", False)
+        and ocr_backend_is_cold_paddle(fsm)
+    ):
+        return False
     return fsm._ocr_confirm_button_present()
 
 

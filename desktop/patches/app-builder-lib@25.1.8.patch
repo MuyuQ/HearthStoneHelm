@@ -1,0 +1,100 @@
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+index e79c555c4edf9892362f17c4886fbdea554fc719..a79a636de58f2a6395c17383e5a1a5117d27c008 100644
+--- a/out/targets/nsis/NsisTarget.js
++++ b/out/targets/nsis/NsisTarget.js
+@@ -232,7 +232,8 @@ class NsisTarget extends core_1.Target {
+             const { unpackDirName, requestExecutionLevel, splashImage } = options;
+             defines.REQUEST_EXECUTION_LEVEL = requestExecutionLevel || "user";
+             // https://github.com/electron-userland/electron-builder/issues/5764
+-            if (typeof unpackDirName === "string" || !unpackDirName) {
++            // A false setting uses NSIS's private plugin directory for each launch.
++            if (typeof unpackDirName === "string" || unpackDirName == null) {
+                 defines.UNPACK_DIR_NAME = unpackDirName || (await (0, builder_util_1.executeAppBuilder)(["ksuid"]));
+             }
+             if (splashImage != null) {
+diff --git a/templates/nsis/messages.yml b/templates/nsis/messages.yml
+index a1c2847fa48d79f835b30b48e999ccaf3c818657..adb3ea83099d96cf60f1d22fe1a239f63d7d6d5b 100644
+--- a/templates/nsis/messages.yml
++++ b/templates/nsis/messages.yml
+@@ -235,3 +235,16 @@ uninstallFailed:
+   sv: Det gick inte att avinstallera gamla programfiler. Försök att köra installationsprogrammet igen.
+   uk: Не вдалось видалити старі файли застосунку. Будь ласка, спробуйте запустити встановлювач знов.
+   zh_TW: 無法俺安裝舊的應用程式檔案。 請嘗試再次執行安裝程式。
++
++portableUnpackingTitle:
++  en: Unpacking the portable app
++  zh_CN: 正在解包便携版
++  zh_TW: 正在解壓縮可攜版
++portableUnpackingDescription:
++  en: HearthStoneHelm will start when unpacking is complete.
++  zh_CN: 解包完成后，炉石星舵将自动启动。
++  zh_TW: 解壓縮完成後，爐石星舵將自動啟動。
++portableLaunchFailed:
++  en: HearthStoneHelm could not start. Check the free space in your temporary folder and try again.
++  zh_CN: 无法启动炉石星舵。请检查临时目录的可用空间，然后重试。
++  zh_TW: 無法啟動爐石星舵。請檢查暫存資料夾的可用空間，然後再試一次。
+diff --git a/templates/nsis/portable.nsi b/templates/nsis/portable.nsi
+index e5436bb0f810058b52e15ce65b3d256f86dabc6f..fdac54436d633eeb38f6802189419e64df460d4b 100644
+--- a/templates/nsis/portable.nsi
++++ b/templates/nsis/portable.nsi
+@@ -3,27 +3,31 @@
+ 
+ # https://github.com/electron-userland/electron-builder/issues/3972#issuecomment-505171582
+ CRCCheck off
+-WindowIcon Off
+ AutoCloseWindow True
+ RequestExecutionLevel ${REQUEST_EXECUTION_LEVEL}
+ 
+-Function .onInit
+-  !ifndef SPLASH_IMAGE
+-    SetSilent silent
+-  !endif
++!ifndef SPLASH_IMAGE
++  # The native progress page is visible before the embedded archive is unpacked.
++  !include "MUI2.nsh"
++  Caption "${PRODUCT_NAME}"
++  !define MUI_PAGE_HEADER_TEXT "$(portableUnpackingTitle)"
++  !define MUI_PAGE_HEADER_SUBTEXT "$(portableUnpackingDescription)"
++  !insertmacro MUI_PAGE_INSTFILES
++  !insertmacro addLangs
++!endif
+ 
++Function .onInit
+   !insertmacro check64BitAndSetRegView
+-FunctionEnd
+-
+-Function .onGUIInit
+   InitPluginsDir
++FunctionEnd
+ 
+-  !ifdef SPLASH_IMAGE
++!ifdef SPLASH_IMAGE
++  Function .onGUIInit
+     File /oname=$PLUGINSDIR\splash.bmp "${SPLASH_IMAGE}"
+     BgImage::SetBg $PLUGINSDIR\splash.bmp
+     BgImage::Redraw
+-  !endif
+-FunctionEnd
++  FunctionEnd
++!endif
+ 
+ Section
+   !ifdef SPLASH_IMAGE
+@@ -81,9 +85,16 @@ Section
+ 
+   !ifdef SPLASH_IMAGE
+     BgImage::Destroy
++  !else
++    HideWindow
+   !endif
+ 
+-	ExecWait "$INSTDIR\${APP_EXECUTABLE_FILENAME} $R0" $0
++  ClearErrors
++  ExecWait '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" $R0' $0
++  ${If} ${Errors}
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(portableLaunchFailed)" /SD IDOK
++    StrCpy $0 1
++  ${EndIf}
+   SetErrorLevel $0
+ 
+   SetOutPath $EXEDIR

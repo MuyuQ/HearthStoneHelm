@@ -164,6 +164,7 @@ export interface StatusSnapshot {
   version: { name: string; version: string; label: string };
   is_admin?: boolean;
   hs_elevated?: boolean | null;
+  hs_window_size?: { width: number; height: number } | null;
   running: boolean;
   starting: boolean;
   phase: 'idle' | 'waiting' | 'playing' | 'stopping' | 'finished' | string;
@@ -276,6 +277,11 @@ export interface TrainingCudaUpgradeStatus {
   succeeded: boolean;
   error?: string | null;
   logs: string[];
+  progress?: {
+    phase: 'preparing' | 'downloading' | 'installing' | 'verifying';
+    downloaded_bytes: number | null;
+    total_bytes: number | null;
+  } | null;
   finished_at?: number | null;
 }
 
@@ -631,6 +637,7 @@ export interface TrainingJobSummary {
 
 export interface EvaluationJobSummary {
   eval_id: string;
+  display_name?: string;
   status: 'running' | 'completed' | 'stopped' | 'failed' | string;
   status_label: string;
   is_live_eval: boolean;

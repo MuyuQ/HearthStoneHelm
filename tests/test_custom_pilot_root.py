@@ -75,3 +75,61 @@ def test_custom_pilot_root_validation_and_switch_reset(tmp_path, monkeypatch):
     assert revert["ok"] is True
     assert revert["config"]["pilot_root"] == ""
     assert revert["environment"]["is_custom_pilot_root"] is False
+
+
+def test_custom_pilot_switch_auto_syncs_target_deck(tmp_path, monkeypatch):
+    """Switching/importing a single-deck custom engine fork auto-syncs the HearthPilot strategy deck."""
+    cfg_path = tmp_path / "ui_config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "strategy": "hearthpilot:防战",
+                "hearthpilot": {"pilot_root": "", "checkpoint": "", "device": "auto"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cfg_mod, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(state, "CONFIG_PATH", cfg_path)
+    monkeypatch.setattr(cfg_mod, "_UI_CONFIG_CACHE", None)
+
+    # 1. Folder name contains Chinese deck name (`HSTF 主厨德 训练版`) + standard decks catalog
+    fork_dir = _make_fake_fork(tmp_path / "HSTF 主厨德 训练版")
+    (fork_dir / "exp" / "standard-decks-v3722.json").write_text(
+        json.dumps({"防战": "AAEC_WAR", "主厨德": "AAEC_DRU", "快攻德": "AAEC_AGGRO"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    res = settings.api_save_hearthpilot({"pilot_root": str(fork_dir)})
+    assert res["ok"] is True
+    assert res["synced_deck_name"] == "主厨德"
+    assert res["synced_strategy"] == "hearthpilot:主厨德"
+    assert cfg_mod.strategy_setting() == "hearthpilot:主厨德"
+    assert "自动联动套牌「主厨德」" in res["message"]
+
+    # 2. English folder name with `train_decks/主厨德/prior.json` still resolves `主厨德`
+    cfg_mod.save_strategy_setting("hearthpilot:防战")
+    en_fork = _make_fake_fork(tmp_path / "hstf_english_pack")
+    (en_fork / "exp" / "standard-decks-v3722.json").write_text(
+        json.dumps({"防战": "AAEC_WAR", "主厨德": "AAEC_DRU"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (en_fork / "train_decks" / "_shared").mkdir(parents=True, exist_ok=True)
+    (en_fork / "train_decks" / "主厨德").mkdir(parents=True, exist_ok=True)
+    (en_fork / "train_decks" / "主厨德" / "prior.json").write_text(
+        json.dumps({"schema_version": 1, "deck": "主厨德"}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    res_en = settings.api_save_hearthpilot({"pilot_root": str(en_fork)})
+    assert res_en["ok"] is True
+    assert res_en["synced_deck_name"] == "主厨德"
+    assert cfg_mod.strategy_setting() == "hearthpilot:主厨德"
+
+    # 3. Does NOT hijack Box mode on Windows
+    monkeypatch.setattr(cfg_mod.sys, "platform", "win32")
+    cfg_mod.save_strategy_setting("hsbox")
+    res_box = settings.api_save_hearthpilot({"pilot_root": str(fork_dir)})
+    assert res_box["ok"] is True
+    assert res_box["synced_strategy"] is None
+    assert cfg_mod.strategy_setting() == "hsbox"
+

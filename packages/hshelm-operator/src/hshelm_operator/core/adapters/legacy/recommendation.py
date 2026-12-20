@@ -210,6 +210,10 @@ def describe_adapted(adapted, proposed=None, state=None):
     if isinstance(manual, EndTurnAction):
         return "结束回合（点右侧按钮）"
     if isinstance(manual, DiscoverChoiceAction):
+        if manual.timeline_card_id == "TIME_000tb":
+            return "回溯"
+        if manual.timeline_card_id == "TIME_000ta":
+            return "维持"
         return _with_target(
             f"选择第{manual.choice_index + 1}个选项", manual.target)
     if isinstance(manual, AssembleChoiceAction):

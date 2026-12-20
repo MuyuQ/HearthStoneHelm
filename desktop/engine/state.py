@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import ntpath
 import os
 import re
 import secrets
@@ -525,28 +526,30 @@ _BATTLETAG_EXACT_RE = re.compile(r"^[^\s\r\n]+#\d+$")
 
 def detect_default_log_root() -> str:
     cfg_root = str(getattr(cfg_mod, "HEARTHSTONE_LOG_ROOT", "") or "")
+    default_root = ""
     candidates: list[str] = []
     if cfg_root:
         candidates.append(cfg_root)
     if sys.platform == "darwin":
+        default_root = "/Applications/Hearthstone/Logs"
         candidates.extend(
             [
-                "/Applications/Hearthstone/Logs",
+                default_root,
                 str(Path.home() / "Applications" / "Hearthstone" / "Logs"),
                 str(Path.home() / "Library" / "Logs" / "Blizzard Entertainment" / "Hearthstone"),
             ]
         )
     elif sys.platform == "win32":
+        program_files = os.environ.get("ProgramFiles(x86)") or r"C:\Program Files (x86)"
+        default_root = ntpath.join(program_files, "Hearthstone", "Logs")
         local_app = os.environ.get("LOCALAPPDATA", "")
         if local_app:
             candidates.append(str(Path(local_app) / "Blizzard" / "Hearthstone" / "Logs"))
-        candidates.extend([r"C:\Program Files (x86)\Hearthstone\Logs", r"D:\Hearthstone\Logs"])
+        candidates.extend([default_root, r"D:\Hearthstone\Logs"])
     for cand in candidates:
         if cand and Path(cand).is_dir():
             return cand
-    if sys.platform == "darwin":
-        return "/Applications/Hearthstone/Logs"
-    return cfg_root
+    return cfg_root or default_root
 
 
 def extract_local_battletag_from_power_log(chunk: str) -> str:

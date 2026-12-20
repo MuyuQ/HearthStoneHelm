@@ -929,10 +929,28 @@ def test_list_training_and_evaluation_jobs_and_detail_endpoints(tmp_path):
 
     rep_res = svc.get_evaluation_report("eval-done")
     assert rep_res["ok"] and rep_res["report"]["after_winrate"] == 56.8
+
     with pytest.raises(ValueError):
         svc.get_evaluation_report("eval-stopped")
     with pytest.raises(ValueError):
         svc.get_evaluation_report("../escape")
+
+    svc.update_job_list_record("training", "train-done", name=" 新训练任务名 ")
+    svc.update_job_list_record("evaluation", "eval-done", name="新评测任务名")
+    assert svc.list_training_jobs()[1]["display_name"] == "新训练任务名"
+    assert svc.list_evaluation_jobs()[0]["display_name"] == "新评测任务名"
+    svc.update_job_list_record("training", "train-done")
+    svc.update_job_list_record("evaluation", "eval-done")
+    assert [job["run_id"] for job in svc.list_training_jobs()] == ["train-paused"]
+    assert [job["eval_id"] for job in svc.list_evaluation_jobs()] == ["eval-stopped"]
+    assert svc.get_training_job_logs("train-done")["ok"]
+    assert svc.get_model("run:train-done") is not None
+    assert svc.get_evaluation_report("eval-done")["report"]["after_winrate"] == 56.8
+    with pytest.raises(ValueError):
+        svc.update_job_list_record("training", "../escape")
+    svc._eval_state.update(status="running", eval_id="eval-stopped")
+    with pytest.raises(RuntimeError, match="任务正在运行"):
+        svc.update_job_list_record("evaluation", "eval-stopped")
 
 
 def test_online_training_worker_pause_and_resume_preserves_anchor_optimizer_and_seeds(

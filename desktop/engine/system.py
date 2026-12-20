@@ -408,6 +408,17 @@ def game_window_bounds() -> Optional[dict[str, int]]:
     return None
 
 
+def hearthstone_client_size() -> dict[str, int] | None:
+    if sys.platform != "win32":
+        return None
+    from hshelm_operator.viewport import hs_window
+
+    size = hs_window.current_client_size()
+    if size is None or min(size) <= 0:
+        return None
+    return {"width": size[0], "height": size[1]}
+
+
 def status_snapshot() -> dict[str, Any]:
     with state.CTRL.lock:
         cfg = state.load_config()
@@ -468,6 +479,7 @@ def status_snapshot() -> dict[str, Any]:
         "version": version.version_info(),
         "is_admin": state.IS_ADMIN,
         "hs_elevated": state.is_process_elevated("Hearthstone.exe") if sys.platform == "win32" else None,
+        "hs_window_size": hearthstone_client_size(),
         "running": running,
         "starting": starting,
         "prepared": prepared,
@@ -605,6 +617,129 @@ def self_shutdown(keep_intent: bool = False) -> None:
         pass
     terminate_child_inference_processes()
     os._exit(0)
+
+
+def api_check_release_update() -> tuple[dict[str, Any], int]:
+    """Resolve the latest stable GitHub Release tag without hitting anonymous API rate limits."""
+    import json
+    import re
+    import urllib.error
+    import urllib.request
+
+    latest_web = "https://github.com/xingbofeng/HearthStoneHelm/releases/latest"
+    latest_api = "https://api.github.com/repos/xingbofeng/HearthStoneHelm/releases/latest"
+    headers = {"User-Agent": "HearthStoneHelm"}
+
+    for method in ("HEAD", "GET"):
+        try:
+            req = urllib.request.Request(latest_web, method=method, headers=headers)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                final_url = str(resp.geturl() or "")
+                m = re.search(r"/releases/tag/([^/?#]+)", final_url)
+                if m:
+                    tag = urllib.request.unquote(m.group(1))
+                    return {
+                        "ok": True,
+                        "tag_name": tag,
+                        "release_url": final_url,
+                        "draft": False,
+                        "prerelease": False,
+                    }, 200
+        except urllib.error.HTTPError as exc:
+            if exc.code == 405 and method == "HEAD":
+                continue
+        except Exception:
+            break
+
+    try:
+        req = urllib.request.Request(
+            latest_api,
+            headers={**headers, "Accept": "application/vnd.github+json"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return {
+                "ok": True,
+                "tag_name": str(data.get("tag_name") or ""),
+                "release_url": str(data.get("html_url") or latest_web),
+                "draft": bool(data.get("draft")),
+                "prerelease": bool(data.get("prerelease")),
+                "assets": list(data.get("assets") or ()),
+            }, 200
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {"ok": False, "error": "GitHub 暂无可用的稳定版。"}, 404
+        return {"ok": False, "error": f"暂时无法查询 GitHub 稳定版（HTTP {exc.code}）。"}, 502
+    except Exception:
+        return {"ok": False, "error": "无法连接 GitHub，请稍后重试。"}, 502
+
+
+def api_export_diagnostics() -> tuple[dict[str, Any], int]:
+    """Assemble a redacted v3 diagnostic `.zip` bundle under `logs/diagnostics/`."""
+    import platform
+    from datetime import datetime
+    from hshelm_operator.core.adapters.diag.bundle import export_v3_bundle
+    from hshelm_operator.core.adapters.diag import context as diag_context
+
+    ts_label = datetime.now().strftime("%Y%m%d-%H%M%S")
+    diag_dir = state.ROOT / "logs" / "diagnostics"
+    dst = diag_dir / f"hearthstonehelm-diag-{ts_label}.zip"
+
+    ctx = diag_context.get()
+    session_id = str(ctx.get("session") or f"ui-{ts_label}")
+    cfg = state.load_config()
+    box_dom_cfg = cfg_mod.box_dom_settings()
+    env_info = {
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "python": platform.python_version(),
+        "strategy": cfg_mod.strategy_setting(),
+        "box_mode": "dom" if box_dom_cfg.get("enabled") else "ocr",
+        "root": str(state.ROOT),
+    }
+
+    legacy_files: list[tuple[str, str]] = []
+    runtime_log = getattr(state, "RUNTIME_LOG", state.ROOT / "ui_log_last.txt")
+    if runtime_log.is_file():
+        try:
+            lines = runtime_log.read_text(encoding="utf-8", errors="replace").splitlines()
+            legacy_files.append(("legacy/ui_log_last.txt", "\n".join(lines[-2000:]) + "\n"))
+        except OSError:
+            pass
+
+    fallback_events = []
+    with state._log_lock:
+        for entry in list(state._log_buffer)[-400:]:
+            fallback_events.append({
+                "ts": entry.get("ts") or entry.get("t") or "",
+                "t": float(entry.get("ts_num") or 0.0),
+                "lvl": str(entry.get("level") or "INFO"),
+                "tag": "UI",
+                "msg": str(entry.get("msg") or ""),
+            })
+
+    runtime_dir = state.ROOT / "logs" / "diag_runtime"
+    incidents_root = state.ROOT / "logs" / "incidents"
+    try:
+        res = export_v3_bundle(
+            dst,
+            session_id=session_id,
+            meta={"app": "HearthStoneHelm", "session": session_id},
+            env_info=env_info,
+            incidents=[],
+            runtime_dir=runtime_dir if runtime_dir.is_dir() else None,
+            incidents_root=incidents_root if incidents_root.is_dir() else None,
+            fallback_events=fallback_events,
+            config_snapshot=cfg,
+            legacy_files=legacy_files,
+        )
+    except Exception as exc:
+        hs_logging.log_exception("导出诊断日志失败", emit_fn=state.log)
+        return {"ok": False, "error": f"导出诊断日志失败：{exc}"}, 500
+
+    res["dir"] = str(diag_dir)
+    res["message"] = f"已导出脱敏诊断包：{dst.name}"
+    state.log("SYS", f"[诊断] 已导出诊断日志包：{dst}")
+    return res, 200
 
 
 def api_serve_stop(body: Optional[dict[str, Any]] = None) -> tuple[dict[str, Any], int]:

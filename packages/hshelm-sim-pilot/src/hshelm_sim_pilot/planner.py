@@ -557,10 +557,14 @@ def probe_hearthpilot_environment(pilot_root: str | Path | None = None) -> dict[
 
     torch_device = "unavailable"
     try:
-        import torch
-        if torch.cuda.is_available():
+        from .hardware import probe_torch_runtime_subprocess
+
+        tinfo = probe_torch_runtime_subprocess()
+        if not tinfo.get("torch_ok"):
+            missing.append("PyTorch 未安装")
+        elif tinfo.get("cuda_ok"):
             torch_device = "cuda"
-        elif getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
+        elif tinfo.get("mps_ok"):
             torch_device = "mps"
         else:
             torch_device = "cpu"
@@ -569,11 +573,12 @@ def probe_hearthpilot_environment(pilot_root: str | Path | None = None) -> dict[
 
     ready = not missing
     ckpt_name = Path(paths["checkpoint"]).name if paths["checkpoint"] else "无"
+    dotnet_name = Path(paths["dotnet_bin"]).name if paths.get("dotnet_bin") else "未安装"
     is_custom_root = Path(paths["pilot_root"]).resolve() != DEFAULT_PILOT_ROOT.resolve()
     engine_label = (
-        f"自定义引擎就绪（{Path(paths['pilot_root']).name} · 权重 {ckpt_name} · 设备 {torch_device} · .NET {Path(paths['dotnet_bin']).name}）"
+        f"自定义引擎就绪（{Path(paths['pilot_root']).name} · 权重 {ckpt_name} · 设备 {torch_device} · .NET {dotnet_name}）"
         if is_custom_root
-        else f"内置就绪（权重 {ckpt_name} · 设备 {torch_device} · .NET {Path(paths['dotnet_bin']).name}）"
+        else f"内置就绪（权重 {ckpt_name} · 设备 {torch_device} · .NET {dotnet_name}）"
     )
     summary = engine_label if ready else "；".join(missing)
     hint = (
@@ -770,6 +775,7 @@ class HearthPilotPlanner:
         self._game_reset_block_depth: int = 0
         self._timeline_choice_cache: dict[tuple[int, str], tuple[ActionKind, Optional[float]]] = {}
         self._cached_follow_choice: Optional[tuple[int, str, dict[str, Any]]] = None
+        self._warmup_started: bool = False
         if self._fixed_log_path is None and self._injected_client is None:
             ensure_hearthstone_logging(self._paths["pilot_root"])
 
@@ -909,6 +915,35 @@ class HearthPilotPlanner:
                 )
 
     # --------------------------------------------------------- Lifecycle & Hot Reload
+    def warmup_async(self) -> bool:
+        """Pre-start the `.NET 10 + PyTorch` advisor bridge in a background thread.
+
+        Kicks off during menu navigation / matchmaking / mulligan intro so the ~15-25s
+        cold startup on Windows overlaps with game animations instead of eating into the
+        Mulligan rope timer.
+        """
+        if self._injected_client is not None or self._fixed_log_path is not None:
+            return False
+        with self._lock:
+            if self._client is not None or self._warmup_started:
+                return False
+            ckpt = self._paths.get("checkpoint")
+            worker = self._paths.get("worker_dll")
+            if not ckpt or not Path(ckpt).is_file() or not worker or not Path(worker).is_file():
+                return False
+            self._warmup_started = True
+
+        def _worker() -> None:
+            try:
+                self._ensure_client()
+            except Exception:
+                with self._lock:
+                    if self._client is None:
+                        self._warmup_started = False
+
+        threading.Thread(target=_worker, name="hearthpilot-warmup", daemon=True).start()
+        return True
+
     def _ensure_client(self):
         with self._lock:
             if self._client is not None:
@@ -983,9 +1018,10 @@ class HearthPilotPlanner:
         # pass `--no-bf16` (supported upstream) instead of patching HearthPilot.
         if str(device).strip().lower() in ("auto", "cuda"):
             try:
-                import torch  # noqa: PLC0415
+                from .hardware import probe_torch_runtime_subprocess  # noqa: PLC0415
 
-                if torch.cuda.is_available() and not torch.cuda.is_bf16_supported():
+                tinfo = probe_torch_runtime_subprocess()
+                if tinfo.get("cuda_ok") and not tinfo.get("bf16_ok"):
                     backend_command.append("--no-bf16")
             except Exception:
                 pass
@@ -1012,6 +1048,7 @@ class HearthPilotPlanner:
 
     def close(self) -> None:
         with self._lock:
+            self._warmup_started = False
             if self._client is not self._injected_client:
                 self._stop_client(self._client)
                 self._client = None

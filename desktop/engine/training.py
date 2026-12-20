@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from . import state
 
@@ -57,6 +57,20 @@ def api_training_cuda_install(body: Optional[dict[str, Any]] = None) -> tuple[di
 
 def api_training_jobs() -> dict[str, Any]:
     return {"ok": True, "jobs": get_training_svc().list_training_jobs()}
+
+
+def api_update_job_list_record(
+    kind: Literal["training", "evaluation"], job_id: str, *, name: str | None = None
+) -> tuple[dict[str, Any], int]:
+    try:
+        get_training_svc().update_job_list_record(kind, job_id, name=name)
+        return {"ok": True}, 200
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}, 400
+    except RuntimeError as exc:
+        return {"ok": False, "error": str(exc)}, 409
+    except OSError as exc:
+        return {"ok": False, "error": f"任务记录更新失败：{exc}"}, 500
 
 
 def api_training_status(*, include_logs: bool = True) -> dict[str, Any]:

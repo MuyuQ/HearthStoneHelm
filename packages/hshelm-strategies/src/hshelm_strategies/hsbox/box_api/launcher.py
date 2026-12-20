@@ -2,12 +2,13 @@
 
 移植自 HSLegendArriver `src/box_api/launcher.py`，并扩展支持：
 - `盒子 DOM` 模式：通过 `--remote-debugging-port=9222` 启动或重启 HSAng.exe 并等待端口就绪。
-- `盒子 OCR` 模式：若未运行则直接拉起 HSAng.exe（已在运行则直接返回 already）。
+- `盒子 OCR` 模式：若未运行则直接拉起 HSAng.exe（等待盒子窗口响应）。
 - `box_runtime_status()`：供 Web 控制台展示实时运行状态与 9222 CDP 端口状态。
 """
 
 from __future__ import annotations
 
+import ntpath
 import os
 import subprocess
 import threading
@@ -15,13 +16,18 @@ import time
 import urllib.request
 from pathlib import Path
 
+import psutil
+
+from .box_processes import PROCESS_NAME, BoxProcesses
+from .health import window_state
+
 DEFAULT_PORT = 9222
-PROCESS_NAME = "HSAng.exe"
 STARTUP_TIMEOUT_SECONDS = 30.0
 KILL_TIMEOUT_SECONDS = 6.0
 PORT_GRACE_SECONDS = 25.0
+HANG_GRACE_SECONDS = 15.0
+HANG_CONFIRM_SECONDS = 3.0
 _ENSURE_LOCK = threading.Lock()
-ENSURE_LOCK_TIMEOUT_SECONDS = 60.0
 RETRYABLE_ACTIONS = ("error", "spawn_failed", "port_timeout")
 
 _EXE_CANDIDATES = (
@@ -87,44 +93,11 @@ def find_box_executable(explicit: str = "") -> str:
     candidates.extend(_registry_candidates())
     for candidate in candidates:
         try:
-            if Path(candidate).is_file():
-                return str(Path(candidate))
+            if ntpath.basename(candidate).lower() == PROCESS_NAME.lower() and Path(candidate).is_file():
+                return str(Path(candidate).absolute())
         except OSError:
             continue
     return ""
-
-
-def _box_processes() -> list:
-    """枚举正在运行的 HSAng.exe（psutil 不可用时视为没在跑）。"""
-    try:
-        import psutil
-    except ImportError:
-        return []
-
-    processes = []
-    for proc in psutil.process_iter(["name"]):
-        try:
-            if str(proc.info.get("name") or "").lower() == PROCESS_NAME.lower():
-                processes.append(proc)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return processes
-
-
-def _terminate(proc) -> None:
-    """杀掉盒子及其 CEF 子进程。"""
-    try:
-        for child in proc.children(recursive=True):
-            try:
-                child.kill()
-            except Exception:
-                child.terminate()
-    except Exception:
-        pass
-    try:
-        proc.kill()
-    except Exception:
-        proc.terminate()
 
 
 def _spawn_elevated(exe_path: str, port: int | None = None) -> None:
@@ -142,41 +115,6 @@ def _spawn_elevated(exe_path: str, port: int | None = None) -> None:
         )
     else:
         ps_script = f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}'"
-    encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-    ret = ctypes.windll.shell32.ShellExecuteW(
-        None,
-        "runas",
-        "powershell.exe",
-        f"-NoProfile -WindowStyle Hidden -EncodedCommand {encoded}",
-        cwd,
-        0,
-    )
-    if int(ret) <= 32:
-        raise PermissionError(f"USER_CANCELLED_UAC (ShellExecuteW={ret})")
-
-
-def _restart_elevated(exe_path: str, port: int | None = None) -> None:
-    """单次按需 UAC 提权结束旧 HSAng.exe 及其子进程并拉起新实例（UTF-16LE EncodedCommand 防中文路径乱码）。"""
-    import base64
-    import ctypes
-
-    cwd = str(Path(exe_path).parent)
-    exe_ps = exe_path.replace("'", "''")
-    cwd_ps = cwd.replace("'", "''")
-    proc_stem = Path(PROCESS_NAME).stem.replace("'", "''")
-    if port is not None:
-        start_stmt = (
-            f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}' "
-            f"-ArgumentList '--remote-debugging-port={int(port)}'"
-        )
-    else:
-        start_stmt = f"Start-Process -FilePath '{exe_ps}' -WorkingDirectory '{cwd_ps}'"
-    ps_script = (
-        f"Get-Process '{proc_stem}*' -ErrorAction SilentlyContinue | "
-        "Stop-Process -Force -ErrorAction SilentlyContinue; "
-        "Start-Sleep -Seconds 2; "
-        + start_stmt
-    )
     encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
     ret = ctypes.windll.shell32.ShellExecuteW(
         None,
@@ -248,10 +186,13 @@ def _procs_have_debug_port(procs, port: int):
 
 def box_runtime_status(*, port: int = DEFAULT_PORT, exe: str = "") -> dict:
     """轻量查询炉石盒子运行状态、CDP 端口连通性与可执行文件路径。"""
-    procs = _box_processes()
-    running = bool(procs)
-    cdp_ready = _port_alive(port, timeout=0.25) if running else False
     exe_path = find_box_executable(exe)
+    if exe_path and os.name == "nt":
+        running = bool(BoxProcesses(exe_path).main())
+    else:
+        running = any((p.info["name"] or "").lower() == PROCESS_NAME.lower()
+                      for p in psutil.process_iter(["name"]))
+    cdp_ready = _port_alive(port, timeout=0.25) if running else False
     return {
         "running": running,
         "cdp_ready": cdp_ready,
@@ -265,6 +206,7 @@ def launch_box_for_mode(
     *,
     port: int = DEFAULT_PORT,
     exe: str = "",
+    auto_start: bool = True,
     restart_if_running: bool = True,
     force_restart: bool = False,
     startup_timeout: float = 25.0,
@@ -278,117 +220,167 @@ def launch_box_for_mode(
     terminate=None,
 ) -> dict:
     """按选定盒子模式（`dom` 或 `ocr`）启动炉石盒子，永不抛异常。"""
-    norm_mode = str(mode or "dom").strip().lower()
-    if norm_mode == "ocr":
-        if not _ENSURE_LOCK.acquire(timeout=ENSURE_LOCK_TIMEOUT_SECONDS):
-            return _result(False, "busy", "另一次盒子启动操作尚未结束，请稍后再试。")
-        try:
-            procs = list((running_processes or _box_processes)())
-            exe_path = (find_exe or find_box_executable)(exe)
-            is_hung = False
-            if procs and running_processes is None:
-                try:
-                    from hshelm_strategies.hsbox.box_api.health import box_health
-
-                    is_hung = box_health(force=True) == "hung"
-                except Exception:
-                    is_hung = False
-            should_restart = bool(procs and (force_restart or (restart_if_running and is_hung)))
-            if procs and not should_restart:
-                return _result(
-                    True,
-                    "already",
-                    "炉石盒子已在运行中，请确认左侧推荐面板已展开。",
-                    exe_path=exe_path,
-                )
-            if not exe_path:
-                return _result(
-                    False,
-                    "missing_exe",
-                    "未找到炉石盒子（HSAng.exe），请先安装网易炉石传说盒子或设置环境变量 HS_BOX_EXE。",
-                    exe_path="",
-                )
-            restarted = False
-            spawned_via_elevated_restart = False
-            if procs and should_restart:
-                for proc in procs:
-                    try:
-                        (terminate or _terminate)(proc)
-                    except Exception:
-                        pass
-                deadline = clock() + KILL_TIMEOUT_SECONDS
-                remaining = procs
-                while remaining and clock() < deadline:
-                    sleep(0.25)
-                    try:
-                        remaining = list((running_processes or _box_processes)())
-                    except Exception:
-                        remaining = []
-                restarted = True
-                if remaining and os.name == "nt" and spawn is None and terminate is None:
-                    try:
-                        _restart_elevated(exe_path, None)
-                        spawned_via_elevated_restart = True
-                    except PermissionError:
-                        return _result(
-                            False,
-                            "need_elevation",
-                            "已取消管理员授权，未能重启正在以管理员身份运行的炉石盒子。",
-                            exe_path=exe_path,
-                            need_elevation=True,
-                        )
-            if not spawned_via_elevated_restart:
-                try:
-                    (spawn or _spawn)(exe_path, None)
-                except PermissionError:
-                    return _result(
-                        False,
-                        "need_elevation",
-                        "已取消管理员授权，未能启动炉石盒子（HSAng.exe 需要按需提权）。",
-                        exe_path=exe_path,
-                        need_elevation=True,
-                    )
-                except Exception as exc:
-                    if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
-                        return _result(
-                            False,
-                            "need_elevation",
-                            "启动炉石盒子（HSAng.exe）需要管理员权限（WinError 740），请允许按需提权或以管理员身份重启炉石星舵。",
-                            exe_path=exe_path,
-                            need_elevation=True,
-                        )
-                    return _result(
-                        False,
-                        "spawn_failed",
-                        f"启动炉石盒子失败：{type(exc).__name__}: {exc}",
-                        exe_path=exe_path,
-                    )
-            verb = "重启" if restarted else "启动"
+    if not _ENSURE_LOCK.acquire(blocking=False):
+        return _result(False, "busy", "另一次盒子启动操作尚未结束，请稍后再试。")
+    try:
+        exe_path = (find_exe or find_box_executable)(exe)
+        port = None if str(mode).strip().lower() == "ocr" else port
+        alive = port_alive or _port_alive
+        if port is not None and not force_restart and alive(port):
+            return _result(True, "already", f"炉石盒子调试端口 {port} 已就绪，无需重复启动。", exe_path=exe_path)
+        if not auto_start:
+            return _result(False, "skipped", "未开启自动启动盒子。", exe_path=exe_path)
+        if not exe_path:
             return _result(
-                True,
-                "restarted" if restarted else "launched",
-                f"已{verb}炉石盒子（OCR 模式）：{exe_path}",
-                exe_path=exe_path,
+                False, "missing_exe", "未找到炉石盒子（HSAng.exe），请安装盒子或设置 HS_BOX_EXE。", exe_path=""
             )
-        except Exception as exc:
-            return _result(False, "error", f"启动炉石盒子异常：{type(exc).__name__}: {exc}")
-        finally:
-            _ENSURE_LOCK.release()
 
-    return ensure_box_debug(
-        port=port,
-        exe=exe,
-        auto_start=True,
-        restart_if_running=restart_if_running,
-        startup_timeout=startup_timeout,
-        grace_timeout=grace_timeout,
-        clock=clock,
-        sleep=sleep,
-        port_alive=port_alive,
-        find_exe=find_exe,
-        running_processes=running_processes,
-        spawn=spawn,
-        terminate=terminate,
+        # Never mix a caller-supplied process list with native Windows cleanup.
+        processes = BoxProcesses(exe_path) if running_processes is None else None
+        scan = processes.main if processes else running_processes
+        procs = list(scan())
+        if procs and not force_restart:
+            if port is None:
+                if not restart_if_running or not processes or window_state({p.pid for p in procs}) != "hung":
+                    return _result(True, "already", "炉石盒子已在运行中。", exe_path=exe_path)
+            elif not restart_if_running:
+                return _result(
+                    False, "needs_restart",
+                    f"盒子已在运行但调试端口 {port} 未就绪，请先完全退出盒子后再启动。", exe_path=exe_path,
+                )
+            elif _procs_have_debug_port(procs, port) is not False and grace_timeout > 0:
+                deadline = clock() + grace_timeout
+                while True:
+                    if alive(port):
+                        return _result(True, "already", f"调试端口 {port} 已恢复监听，无需重启盒子。", exe_path=exe_path)
+                    if clock() >= deadline:
+                        break
+                    sleep(0.5)
+
+        if not _stop_box_processes(processes, procs, scan, terminate, clock, sleep):
+            return _result(
+                False, "stop_timeout", "旧盒子进程尚未完全退出，已暂停启动。请稍后再试。", exe_path=exe_path,
+            )
+        try:
+            (spawn or _spawn)(exe_path, port)
+        except PermissionError:
+            raise
+        except Exception as exc:
+            return _result(False, "spawn_failed", f"启动炉石盒子失败：{exc}", exe_path=exe_path)
+
+        return _wait_for_start(
+            exe_path, port, bool(procs), processes, alive, startup_timeout, clock, sleep,
+        )
+    except (PermissionError, psutil.AccessDenied):
+        return _result(
+            False, "need_elevation", "权限不足或已取消授权，请以管理员身份重启炉石星舵后再试。",
+            need_elevation=True,
+        )
+    except Exception as exc:
+        return _result(False, "error", f"启动炉石盒子异常：{type(exc).__name__}: {exc}")
+    finally:
+        _ENSURE_LOCK.release()
+
+
+def quit_box(*, exe: str = "") -> dict:
+    """Exit the selected box and clean up its verified orphaned CEF processes."""
+    if not _ENSURE_LOCK.acquire(blocking=False):
+        return _result(False, "busy", "盒子正在启动或退出，请稍后再试。")
+    try:
+        exe_path = find_box_executable(exe)
+        if not exe_path:
+            return _result(False, "missing_exe", "未找到炉石盒子（HSAng.exe），无法安全识别要退出的进程。")
+        processes = BoxProcesses(exe_path)
+        mains = processes.main()
+        if not _stop_box_processes(processes, mains, processes.main, None, time.monotonic, time.sleep):
+            return _result(False, "stop_timeout", "炉石盒子尚未完全退出，请稍后重试。")
+        return _result(True, "stopped", "炉石盒子已退出，已检查关联的残留进程。")
+    except (PermissionError, psutil.AccessDenied):
+        return _result(False, "need_elevation", "权限不足，请以管理员身份重启炉石星舵后再退出盒子。", need_elevation=True)
+    except Exception as exc:
+        return _result(False, "error", f"退出炉石盒子失败：{exc}")
+    finally:
+        _ENSURE_LOCK.release()
+
+
+def _stop_box_processes(processes, procs, scan, terminate, clock, sleep) -> bool:
+    """Stop the original box, then reap verified orphans without stopping a replacement."""
+    deadline = clock() + KILL_TIMEOUT_SECONDS
+
+    def stop(proc, *, orphan):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        if terminate:
+            terminate(proc)
+            return True
+        return processes is not None and processes.stop(proc, orphan=orphan, timeout=remaining)
+
+    for proc in procs:
+        if not stop(proc, orphan=False):
+            return False
+
+    while True:
+        if not scan():
+            if not processes:
+                return True
+            orphans = processes.orphans()
+            if not orphans:
+                return not scan()
+            for child in orphans:
+                if not stop(child, orphan=True):
+                    return False
+        if clock() >= deadline:
+            return False
+        sleep(0.25)
+
+
+def _wait_for_start(exe_path, port, restarted, processes, alive, timeout, clock, sleep):
+    """Allow transient startup stalls. A hung window is distinct from a slow CDP port."""
+    start = clock()
+    deadline = start + max(0.5, float(timeout))
+    hung_since = None
+    last_pids = set()
+    seen = False
+    while True:
+        now = clock()
+        state = "running"
+        if processes:
+            pids = {p.pid for p in processes.main()}
+            state = window_state(pids)
+            seen |= bool(pids)
+            if pids != last_pids or state != "hung":
+                hung_since = None
+            last_pids = pids
+        if state == "hung" and hung_since is None:
+            hung_since = now
+
+        if port is None:
+            ready = state == "running"
+        else:
+            ready = state not in ("missing", "hung") and alive(port)
+        if ready:
+            verb = "重启" if restarted else "启动"
+            detail = "（OCR 模式）" if port is None else f"并开启 DOM 调试端口 {port}"
+            return _result(True, "restarted" if restarted else "launched",
+                           f"已{verb}炉石盒子{detail}。", exe_path=exe_path)
+
+        if (hung_since is not None and now - hung_since >= HANG_CONFIRM_SECONDS
+                and (now - start >= HANG_GRACE_SECONDS or now >= deadline)):
+            return _result(
+                False, "box_hung", "炉石盒子启动时窗口持续无响应，请退出盒子后重新启动。", exe_path=exe_path,
+            )
+        if now >= deadline:
+            break
+        sleep(0.5)
+
+    if state == "missing":
+        message = "炉石盒子在启动过程中已退出。" if seen else "未检测到炉石盒子启动，请确认已允许启动。"
+        return _result(False, "startup_exited" if seen else "startup_timeout", message, exe_path=exe_path)
+    if port is None:
+        return _result(False, "window_timeout", "炉石盒子进程已启动，窗口仍未就绪。", exe_path=exe_path)
+    return _result(
+        False, "port_timeout", f"炉石盒子已启动，但 {timeout:g} 秒内调试端口 {port} 未就绪。", exe_path=exe_path,
     )
 
 
@@ -409,174 +401,19 @@ def ensure_box_debug(
     terminate=None,
 ) -> dict:
     """确保盒子的 CDP 调试端口可用；返回 {ok, action, message}，永不抛异常。"""
-    if not _ENSURE_LOCK.acquire(timeout=ENSURE_LOCK_TIMEOUT_SECONDS):
-        return _result(
-            False,
-            "busy",
-            "另一次盒子启动检查还没结束，本次先跳过；端口就绪后下一次检查会直接得到「已在监听」。",
-        )
-    try:
-        return _ensure_box_debug(
-            port=port,
-            exe=exe,
-            auto_start=auto_start,
-            restart_if_running=restart_if_running,
-            startup_timeout=startup_timeout,
-            grace_timeout=grace_timeout,
-            clock=clock,
-            sleep=sleep,
-            port_alive=port_alive,
-            find_exe=find_exe,
-            running_processes=running_processes,
-            spawn=spawn,
-            terminate=terminate,
-        )
-    except Exception as exc:
-        return _result(False, "error", f"准备盒子调试端口时出错：{type(exc).__name__}: {exc}")
-    finally:
-        _ENSURE_LOCK.release()
-
-
-def _ensure_box_debug(
-    *,
-    port,
-    exe,
-    auto_start,
-    restart_if_running,
-    startup_timeout,
-    grace_timeout,
-    clock,
-    sleep,
-    port_alive,
-    find_exe,
-    running_processes,
-    spawn,
-    terminate,
-) -> dict:
-    alive = port_alive or _port_alive
-    exe_path = (find_exe or find_box_executable)(exe)
-    if alive(port):
-        return _result(True, "already", f"炉石盒子调试端口 {port} 已就绪，无需重复启动。", exe_path=exe_path)
-
-    if not auto_start:
-        return _result(
-            False,
-            "skipped",
-            f"调试端口 {port} 未监听，且未开启自动启动盒子。",
-            exe_path=exe_path,
-        )
-
-    if not exe_path:
-        return _result(
-            False,
-            "missing_exe",
-            "未找到炉石盒子（HSAng.exe），请先安装网易炉石传说盒子或设置环境变量 HS_BOX_EXE。",
-            exe_path="",
-        )
-
-    procs = list((running_processes or _box_processes)())
-    restarted = False
-    spawned_via_elevated_restart = False
-    if procs:
-        if not restart_if_running:
-            return _result(
-                False,
-                "needs_restart",
-                f"盒子已在运行但未开启调试端口（{port}），请先完全退出盒子后再点击「启动盒子」。",
-                exe_path=exe_path,
-            )
-        has_debug_flag = _procs_have_debug_port(procs, port)
-        if has_debug_flag is not False and float(grace_timeout) > 0:
-            grace_deadline = clock() + float(grace_timeout)
-            while not alive(port) and clock() < grace_deadline:
-                sleep(0.5)
-            if alive(port):
-                return _result(
-                    True,
-                    "already",
-                    f"调试端口 {port} 已恢复监听，无需重启盒子。",
-                    exe_path=exe_path,
-                )
-        for proc in procs:
-            try:
-                (terminate or _terminate)(proc)
-            except Exception:
-                pass
-        deadline = clock() + KILL_TIMEOUT_SECONDS
-        remaining = procs
-        while remaining and clock() < deadline:
-            sleep(0.25)
-            try:
-                remaining = list((running_processes or _box_processes)())
-            except Exception:
-                remaining = []
-        restarted = True
-        if remaining and os.name == "nt" and spawn is None and terminate is None:
-            try:
-                _restart_elevated(exe_path, port)
-                spawned_via_elevated_restart = True
-            except PermissionError:
-                return _result(
-                    False,
-                    "need_elevation",
-                    f"已取消管理员授权，未能重启炉石盒子并开启 DOM 调试端口 {port}。",
-                    exe_path=exe_path,
-                    need_elevation=True,
-                )
-
-    if not spawned_via_elevated_restart:
-        try:
-            (spawn or _spawn)(exe_path, port)
-        except PermissionError:
-            return _result(
-                False,
-                "need_elevation",
-                f"已取消管理员授权，未能启动 HSAng.exe --remote-debugging-port={int(port)}。",
-                exe_path=exe_path,
-                need_elevation=True,
-            )
-        except Exception as exc:
-            if getattr(exc, "winerror", None) == 740 or "740" in str(exc):
-                return _result(
-                    False,
-                    "need_elevation",
-                    "启动 HSAng.exe 需要管理员权限（WinError 740）：请允许按需 UAC 提权或以管理员身份重启炉石星舵。",
-                    exe_path=exe_path,
-                    need_elevation=True,
-                )
-            return _result(
-                False,
-                "spawn_failed",
-                f"启动 HSAng.exe 失败：{type(exc).__name__}: {exc}",
-                exe_path=exe_path,
-            )
-
-    deadline = clock() + max(0.5, float(startup_timeout))
-    while clock() < deadline:
-        try:
-            if alive(port):
-                break
-        except Exception:
-            pass
-        sleep(0.25)
-
-    try:
-        ready = bool(alive(port))
-    except Exception:
-        ready = False
-
-    if ready:
-        verb = "重启" if restarted else "启动"
-        return _result(
-            True,
-            "restarted" if restarted else "launched",
-            f"已{verb}炉石盒子并开启 DOM 调试端口 {port}。",
-            exe_path=exe_path,
-        )
-    return _result(
-        False,
-        "port_timeout",
-        f"已启动 HSAng.exe，但 {startup_timeout:g} 秒内调试端口 {port} 未就绪："
-        "若盒子的精简模式不支持调试端口，可切换为「盒子 OCR」模式。",
-        exe_path=exe_path,
+    return launch_box_for_mode(
+        "dom",
+        port=port,
+        exe=exe,
+        auto_start=auto_start,
+        restart_if_running=restart_if_running,
+        startup_timeout=startup_timeout,
+        grace_timeout=grace_timeout,
+        clock=clock,
+        sleep=sleep,
+        port_alive=port_alive,
+        find_exe=find_exe,
+        running_processes=running_processes,
+        spawn=spawn,
+        terminate=terminate,
     )

@@ -16,16 +16,7 @@
 
 ### 快速决策流程
 
-```mermaid
-flowchart TD
-    A["拿到一个社区模型 / 魔改仓库"] --> B{"是否修改了 C# 特征编码<br/>(AutoStoneWorker.cs) 或模拟器?"}
-    B -- "是（如 HSTF 主厨德 / 模拟器 Fork）" --> C["定时与系统 → HearthPilot 引擎<br/>上传魔改引擎 (.zip) 或 Git 拉取"]
-    C --> D["自动隔离至 data/custom_pilots/<br/>离线补齐 XML + 自动编译 Experiment.dll"]
-    B -- "否（沿用官方 C# 特征编码）" --> E{"是否修改了 Python<br/>AutoStoneNet 网络层?"}
-    E -- "是" --> F["作者用 export_portable_model.py<br/>导出便携推理包 (.zip)"]
-    F --> G["模型管理 → 导入模型或备份<br/>直接挂机 / 辅助 / 评测（免切引擎）"]
-    E -- "否（标准官方架构）" --> H["直接导入 .pt 权重<br/>或完整训练备份 .zip"]
-```
+![HearthStoneHelm 模型接入快速决策流程](images/custom-model-decision-flow.jpg)
 
 ---
 

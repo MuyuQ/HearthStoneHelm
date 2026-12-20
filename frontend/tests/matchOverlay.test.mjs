@@ -67,7 +67,8 @@ test('box DOM and OCR modes populate overlay recommendations, deck labels, win r
     { ...boxDomStatus, match: { ...boxDomStatus.match, our_turn: false } },
     boxLogs,
   );
-  assert.equal(opponentDomView.plan.winProb, null);
+  assert.deepEqual(opponentDomView.plan.steps, []);
+  assert.equal(opponentDomView.plan.winProb, 57.75);
 
   const boxOcrStatus = {
     ...boxDomStatus,

@@ -56,6 +56,8 @@ import dayjs from 'dayjs';
 import { api } from '../api';
 import { useLogTail } from '../useLogTail';
 import { DeckCardRowItem } from './DeckCardRowItem';
+import { CudaInstallProgress } from './CudaInstallProgress';
+import { useListPagination } from './ListPagination';
 import { EvaluationReportDetails, TrainingLearningCurvePanel } from './EvaluationInsights';
 import { EvaluationJobsListView, TrainingJobsListView } from './TrainingTaskLists';
 import type {
@@ -181,6 +183,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const hw = envOverview?.hardware;
   const [builtinDecks, setBuiltinDecks] = useState<BuiltinDeckItem[]>([]);
   const [models, setModels] = useState<ManagedModelItem[]>([]);
+  const { rows: pageModels, pagination: modelPagination, showIndex: showModelIndex } = useListPagination(models);
   const [trainingJobs, setTrainingJobs] = useState<TrainingJobSummary[]>([]);
   const [evalJobs, setEvalJobs] = useState<EvaluationJobSummary[]>([]);
   const [loadingJobs, setLoadingJobs] = useState<boolean>(false);
@@ -777,9 +780,12 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   };
 
   useEffect(() => {
-    if (hw?.cuda_upgrade_recommended) {
-      void api.getTrainingCudaStatus().then(setCudaUpgrade).catch(() => {});
-    }
+    if (!hw?.cuda_upgrade_recommended) return;
+    let cancelled = false;
+    void api.getTrainingCudaStatus().then((status) => {
+      if (!cancelled) setCudaUpgrade((current) => current ?? status);
+    }).catch(() => {});
+    return () => { cancelled = true; };
   }, [hw?.cuda_upgrade_recommended]);
 
   const handleInstallCuda = async () => {
@@ -804,13 +810,13 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   useEffect(() => {
     if (!cudaUpgrade?.running) return;
     let cancelled = false;
-    const timer = window.setInterval(async () => {
+    let timer: number | undefined;
+    const poll = async () => {
       try {
         const st = await api.getTrainingCudaStatus();
         if (cancelled) return;
         setCudaUpgrade(st);
         if (!st.running) {
-          window.clearInterval(timer);
           if (st.succeeded) {
             message.success('CUDA 验证通过，重启应用后生效。');
             await fetchOverview();
@@ -818,16 +824,19 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
           } else if (st.error) {
             message.error(`CUDA 安装失败：${st.error}`);
           }
+          return;
         }
       } catch {
-        // Ignore transient poll errors while installing.
+        // Retry transient connection failures without overlapping requests.
       }
-    }, 1200);
+      if (!cancelled) timer = window.setTimeout(poll, 900);
+    };
+    timer = window.setTimeout(poll, 600);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [cudaUpgrade?.running]);
+  }, [cudaUpgrade?.running, fetchOverview, message, onRefreshStatus]);
 
   const handleStopTraining = async () => {
     setStoppingTrain(true);
@@ -888,6 +897,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
   const handleJumpToModelManager = (modelId: string) => {
     if (modelId) {
       setSelectedManagedId(modelId);
+      showModelIndex(models.findIndex((model) => model.id === modelId));
     }
     onChangeSubTab('models');
   };
@@ -1540,7 +1550,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
         </div>
       </div>
 
-      {envOverview && !envReadyForMode ? (
+      {envOverview && !envReadyForMode && !cudaUpgrade?.running ? (
         <div className="hs-env-banner is-missing">
           <Space size={10} wrap>
             <Warning size={18} weight="fill" style={{ color: '#f59e0b' }} />
@@ -1551,17 +1561,17 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
             刷新状态
           </Button>
         </div>
-      ) : hw?.cuda_upgrade_recommended ? (
+      ) : hw?.cuda_upgrade_recommended || cudaUpgrade?.running || cudaUpgrade?.succeeded ? (
         <div className="hs-env-banner is-ready">
           <Space size={10} wrap>
             <Lightning size={18} weight="fill" style={{ color: 'var(--hs-accent)' }} />
-            <Text strong>{hw.nvidia_gpu_name || 'NVIDIA GPU'}</Text>
+            <Text strong>{hw?.nvidia_gpu_name || 'NVIDIA GPU'}</Text>
             {cudaUpgrade?.succeeded ? (
               <Text type="success">CUDA 已就绪，重启应用后生效</Text>
             ) : (
               <Text type={cudaUpgrade?.error ? 'warning' : 'secondary'}>
                 {cudaUpgrade?.error || (cudaUpgrade?.running
-                  ? '正在下载并验证 CUDA 组件，期间可继续使用 CPU。'
+                  ? '安装期间可继续使用 CPU。'
                   : '当前使用 CPU。可选下载 CUDA 加速组件，需要兼容的 NVIDIA 驱动。')}
               </Text>
             )}
@@ -1576,6 +1586,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
               {cudaUpgrade?.running ? '正在安装 CUDA 加速…' : cudaUpgrade?.error ? '重试安装' : '安装 CUDA 加速'}
             </Button>
           )}
+          {cudaUpgrade?.running && <CudaInstallProgress status={cudaUpgrade} />}
         </div>
       ) : null}
 
@@ -2060,6 +2071,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                             onChange={(e) => setCustomDeckName(e.target.value)}
                           />
                           <Input.TextArea
+                            className="hs-deck-textarea"
                             rows={4}
                             disabled={isTrainingRunning}
                             placeholder="直接粘贴炉石剪贴板完整套牌文本（支持 ### 名称、# 注释行与 AAEC... 套牌码）"
@@ -2225,6 +2237,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                         {opponentMode === 'paste' && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             <Input.TextArea
+                              className="hs-deck-textarea"
                               rows={3}
                               disabled={isTrainingRunning}
                               placeholder="支持一次粘贴 1 套或多套对手套牌码（每套包含 AAEC... 代码即可）"
@@ -3363,7 +3376,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                 </div>
 
                 <div className="hs-model-list">
-                  {models.map((item) => {
+                  {pageModels.map((item) => {
                     const selected = selectedManagedModel?.id === item.id;
                     const menu: MenuProps = {
                       items: [
@@ -3495,6 +3508,7 @@ export const ModelTrainingPanel: React.FC<ModelTrainingPanelProps> = ({
                     );
                   })}
                 </div>
+                {modelPagination}
               </div>
             </div>
           </Col>

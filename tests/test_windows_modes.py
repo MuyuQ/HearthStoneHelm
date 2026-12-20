@@ -1,16 +1,44 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from engine import automation, resident, settings, state
+from engine import automation, resident, settings, state, system
 from hshelm_operator.actuator import click_driver as click
 from hshelm_operator.actuator import fsm_action as fsm
 from hshelm_operator.actuator.fsm_runtime import ocr_probes
 from hshelm_operator.perception import config, log_state
-from hshelm_operator.viewport import display_mapping, screen_regions
+from hshelm_operator.viewport import display_mapping, hs_window, screen_regions
 from hshelm_strategies.hsbox.box_api import health, launcher
 from hshelm_strategies.hsbox.box_api.devtools import is_box_page
 from hshelm_strategies.hsbox.box_api.dom_capture import DomOnlyCapture
 from hshelm_strategies.hsbox.box_api.reader import BoxApiRecommendationReader
+
+
+def test_status_hearthstone_client_size_ignores_unavailable_geometry(monkeypatch):
+    monkeypatch.setattr(system.sys, "platform", "win32")
+    for size in (None, (0, 0)):
+        monkeypatch.setattr(hs_window, "current_client_size", lambda: size)
+        assert system.hearthstone_client_size() is None
+
+    monkeypatch.setattr(hs_window, "current_client_size", lambda: (1600, 900))
+    assert system.hearthstone_client_size() == {"width": 1600, "height": 900}
+
+
+def test_align_hearthstone_window_does_not_report_success_for_a_different_size(monkeypatch):
+    monkeypatch.setattr(settings.sys, "platform", "win32")
+    monkeypatch.setattr(hs_window, "hearthstone_hwnd", lambda: 100)
+    monkeypatch.setattr(hs_window, "current_client_size", lambda hwnd: (1600, 900))
+    monkeypatch.setattr(hs_window, "has_thickframe", lambda hwnd: True)
+    resize = Mock(return_value=(1919, 1080))
+    monkeypatch.setattr(hs_window, "set_client_size", resize)
+
+    result = settings.api_align_hs_window()
+    assert not result["ok"]
+    assert (result["width"], result["height"]) == (1919, 1080)
+    resize.assert_called_once_with(1920, 1080, hwnd=100)
+
+    monkeypatch.setattr(hs_window, "current_client_size", lambda hwnd: (1920, 1080))
+    assert settings.api_align_hs_window()["ok"]
+    assert resize.call_count == 1
 
 
 def test_box_strategy_is_windows_only(monkeypatch, tmp_path):
@@ -339,6 +367,149 @@ def test_launch_box_for_mode_ocr_force_restarts_existing_process():
     assert res["action"] == "restarted"
     assert terminated == [1234]
     assert spawned == [(r"C:\炉石传说盒子\HSAng.exe", None)]
+
+
+def test_cold_paddle_ocr_not_triggered_during_windows_hearthpilot_turn_wait(monkeypatch):
+    """Windows HearthPilot mode with active PowerTaskList must not trigger a ~35s cold PaddleOCR load."""
+    monkeypatch.setattr(ocr_probes.sys, "platform", "win32")
+    cold_backend = SimpleNamespace(_use_apple_vision=False, engine=None, engine_factory=None)
+    warm_backend = SimpleNamespace(_use_apple_vision=False, engine=object(), engine_factory=None)
+
+    ocr_calls = []
+    now = [100.0]
+    tasklist_ready = [False]
+
+    class _FakeTracker:
+        has_task_list_stream = True
+        has_visual_step_stream = False
+
+        def is_our_main_turn(self):
+            return tasklist_ready[0]
+
+        def client_animations_idle(self):
+            return tasklist_ready[0]
+
+    fake_engine = SimpleNamespace(tracker=_FakeTracker(), sync_power_log=lambda: None)
+    fake_fsm = SimpleNamespace(
+        log_state=SimpleNamespace(game_generation=1),
+        player_turn_ready_key=None,
+        _turn_ready_probe_key=None,
+        _turn_ready_next_probe_at=0.0,
+        _turn_end_last_text="",
+        _turn_end_last_lines=[],
+        time=SimpleNamespace(monotonic=lambda: now[0]),
+        recommendation_config=SimpleNamespace(turn_start_probe_interval_seconds=2.0),
+        recommendation_flow=SimpleNamespace(box_ai=False),
+        mulligan_reader=SimpleNamespace(backend=cold_backend),
+        recommendation_reader=SimpleNamespace(backend=cold_backend),
+        get_decision_engine=lambda: fake_engine,
+        end_turn_button_present=lambda: (ocr_calls.append(now[0]), False)[1],
+        _report_automation_diagnostic=lambda _code, _msg: None,
+        _on_player_turn_became_ready=lambda _s, _k: None,
+        manual_controller=SimpleNamespace(output=lambda _m: None),
+        _box_dom_dom_only=False,
+        _box_dom_dom_reader=None,
+    )
+    snap = SimpleNamespace(is_my_turn=True, game_num_turns_in_play=2, log_revision=1)
+
+    assert ocr_probes.ocr_backend_is_cold_paddle(fake_fsm) is True
+    # Within the 10s PowerTaskList grace window, PaddleOCR is NOT cold-loaded
+    for dt in (0.0, 1.5, 4.0, 8.0):
+        now[0] = 100.0 + dt
+        assert ocr_probes.player_turn_ready(fake_fsm, snap) is False
+    assert ocr_calls == []
+
+    # Once PowerTaskList turns idle, turn becomes ready immediately with zero OCR calls
+    tasklist_ready[0] = True
+    now[0] = 109.0
+    assert ocr_probes.player_turn_ready(fake_fsm, snap) is True
+    assert ocr_calls == []
+
+    # Warm backend reports not cold
+    fake_fsm.mulligan_reader = SimpleNamespace(backend=warm_backend)
+    assert ocr_probes.ocr_backend_is_cold_paddle(fake_fsm) is False
+
+
+def test_hearthpilot_planner_warmup_async_runs_once_and_recovers(tmp_path, monkeypatch):
+    import threading
+    from hshelm_sim_pilot.planner import HearthPilotPlanner
+
+    done = threading.Event()
+    calls = []
+
+    planner = HearthPilotPlanner.__new__(HearthPilotPlanner)
+    planner._lock = threading.RLock()
+    planner._client = None
+    planner._injected_client = None
+    planner._fixed_log_path = None
+    planner._warmup_started = False
+    ckpt = tmp_path / "m.pt"
+    dll = tmp_path / "Experiment.dll"
+    ckpt.write_bytes(b"pt")
+    dll.write_bytes(b"dll")
+    planner._paths = {"checkpoint": ckpt, "worker_dll": dll}
+
+    def fake_ensure():
+        calls.append(1)
+        planner._client = SimpleNamespace(stop=lambda: None)
+        done.set()
+        return planner._client
+
+    monkeypatch.setattr(planner, "_ensure_client", fake_ensure)
+    assert planner.warmup_async() is True
+    assert planner.warmup_async() is False  # idempotent while warming/warmed
+    assert done.wait(timeout=3.0)
+    assert len(calls) == 1
+
+
+def test_choosing_card_windows_hearthpilot_skips_cold_paddle_ocr_and_warms_async(monkeypatch):
+    """ChoosingCardAction on Windows HearthPilot mode must warm up asynchronously and
+    never trigger a ~35s cold PaddleOCR load to probe the confirm button."""
+    monkeypatch.setattr(ocr_probes.sys, "platform", "win32")
+    monkeypatch.setattr(fsm, "quitting_flag", False)
+    monkeypatch.setattr(fsm, "mulligan_delay_generation", -1)
+    monkeypatch.setattr(fsm, "log_state", SimpleNamespace(game_generation=1))
+    monkeypatch.setattr(fsm, "print_out", lambda: None)
+    monkeypatch.setattr(fsm, "uses_box_ai", lambda: False)
+    monkeypatch.setattr(
+        fsm,
+        "recommendation_config",
+        SimpleNamespace(mulligan_ready_delay_seconds=0.05),
+    )
+    cold_backend = SimpleNamespace(_use_apple_vision=False, engine=None, engine_factory=None)
+    monkeypatch.setattr(fsm, "mulligan_reader", SimpleNamespace(backend=cold_backend))
+    monkeypatch.setattr(fsm, "recommendation_reader", SimpleNamespace(backend=cold_backend))
+
+    warmup_calls = []
+    monkeypatch.setattr(
+        fsm,
+        "_decision_engine",
+        SimpleNamespace(warmup_async=lambda: (warmup_calls.append(1), True)[1]),
+    )
+    ocr_probe_calls = []
+    monkeypatch.setattr(
+        fsm,
+        "_ocr_confirm_button_present",
+        lambda: (ocr_probe_calls.append(1), True)[1],
+    )
+    snaps = iter([
+        SimpleNamespace(is_end=False, game_num_turns_in_play=0),
+        SimpleNamespace(is_end=False, game_num_turns_in_play=0),
+        SimpleNamespace(is_end=False, game_num_turns_in_play=1),
+    ])
+    monkeypatch.setattr(
+        fsm,
+        "refresh_snapshot",
+        lambda: next(snaps, SimpleNamespace(is_end=False, game_num_turns_in_play=1)),
+    )
+    monkeypatch.setattr(fsm, "manual_controller", SimpleNamespace(output=lambda _m: None))
+
+    out = fsm.ChoosingCardAction()
+    assert out == fsm.FSM_BATTLING
+    assert warmup_calls == [1]
+    assert ocr_probe_calls == []
+
+
 
 
 

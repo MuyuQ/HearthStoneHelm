@@ -16,32 +16,41 @@ def box_health(*, force=False):
         p.info["pid"] for p in psutil.process_iter(["pid", "name"])
         if (p.info["name"] or "").lower() == "hsang.exe"
     }
-    state = "running" if pids else "missing"
-    if pids:
-        import ctypes
-        import win32gui
-        import win32process
-        from ctypes import wintypes
-
-        is_hung = ctypes.windll.user32.IsHungAppWindow
-        is_hung.argtypes = [wintypes.HWND]
-        is_hung.restype = wintypes.BOOL
-        windows = []
-
-        def collect(hwnd, _):
-            try:
-                if (win32gui.IsWindowVisible(hwnd)
-                        and win32process.GetWindowThreadProcessId(hwnd)[1] in pids):
-                    windows.append(bool(is_hung(hwnd)))
-            except win32gui.error:
-                pass
-            return True
-
-        win32gui.EnumWindows(collect, None)
-        if windows and all(windows):
-            state = "hung"
+    state = window_state(pids)
+    if state == "starting":
+        state = "running"  # A running box can be minimized to the tray.
     _sample = (now, state)
     return state
+
+
+def window_state(pids):
+    """Uncached startup probe scoped to the selected installation's processes."""
+    if not pids:
+        return "missing"
+    import ctypes
+    from ctypes import wintypes
+
+    import win32gui
+    import win32process
+
+    is_hung = ctypes.windll.user32.IsHungAppWindow
+    is_hung.argtypes = [wintypes.HWND]
+    is_hung.restype = wintypes.BOOL
+    windows = []
+
+    def collect(hwnd, _):
+        try:
+            if (win32gui.IsWindowVisible(hwnd)
+                    and win32process.GetWindowThreadProcessId(hwnd)[1] in pids):
+                windows.append(bool(is_hung(hwnd)))
+        except win32gui.error:
+            pass
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    if not windows:
+        return "starting"
+    return "hung" if all(windows) else "running"
 
 
 def box_health_error(state):

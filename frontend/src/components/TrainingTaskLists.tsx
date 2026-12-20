@@ -25,6 +25,8 @@ import {
 } from '@phosphor-icons/react';
 import dayjs from 'dayjs';
 import type { EvaluationJobSummary, TrainingJobSummary } from '../types';
+import { JobRecordActions } from './JobRecordActions';
+import { useListPagination } from './ListPagination';
 
 const { Text } = Typography;
 
@@ -133,6 +135,7 @@ export const TrainingJobsListView: React.FC<TrainingJobsListViewProps> = ({
     if (filter === 'completed') return jobs.filter((j) => j.status === 'completed');
     return jobs.filter((j) => j.status === 'stopped' || j.status === 'failed');
   }, [jobs, filter]);
+  const { rows: pageJobs, pagination, resetPage } = useListPagination(filteredJobs);
 
   return (
     <div className="hs-bezel">
@@ -162,7 +165,10 @@ export const TrainingJobsListView: React.FC<TrainingJobsListViewProps> = ({
             <Segmented
               size="small"
               value={filter}
-              onChange={(v) => setFilter(v as typeof filter)}
+              onChange={(v) => {
+                setFilter(v as typeof filter);
+                resetPage();
+              }}
               options={[
                 { value: 'all', label: `全部 (${counts.total})` },
                 { value: 'active', label: `进行中/暂停 (${counts.running + counts.paused})` },
@@ -215,7 +221,7 @@ export const TrainingJobsListView: React.FC<TrainingJobsListViewProps> = ({
           </div>
         ) : (
           <div className="hs-task-card-list">
-            {filteredJobs.map((job) => {
+            {pageJobs.map((job) => {
               const latestPg = job.latest_metrics?.pg_loss;
               const latestVf = job.latest_metrics?.vf_loss;
               const latestEnt = job.latest_metrics?.entropy;
@@ -447,6 +453,9 @@ export const TrainingJobsListView: React.FC<TrainingJobsListViewProps> = ({
                           )}
                         </>
                       )}
+                      {!isRunning && (
+                        <JobRecordActions kind="training" id={job.run_id} name={job.display_name} onChange={onRefresh} />
+                      )}
                     </Space>
                   </div>
                 </div>
@@ -454,6 +463,7 @@ export const TrainingJobsListView: React.FC<TrainingJobsListViewProps> = ({
             })}
           </div>
         )}
+        {pagination}
       </div>
     </div>
   );
@@ -506,6 +516,7 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
     if (filter === 'improved') return jobs.filter((j) => j.status === 'completed' && j.verdict === 'improved');
     return jobs.filter((j) => j.status !== 'running' && !(j.status === 'completed' && j.verdict === 'improved'));
   }, [jobs, filter]);
+  const { rows: pageJobs, pagination, resetPage } = useListPagination(filteredJobs);
 
   return (
     <div className="hs-bezel">
@@ -530,7 +541,10 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
             <Segmented
               size="small"
               value={filter}
-              onChange={(v) => setFilter(v as typeof filter)}
+              onChange={(v) => {
+                setFilter(v as typeof filter);
+                resetPage();
+              }}
               options={[
                 { value: 'all', label: `全部 (${counts.total})` },
                 { value: 'running', label: `评测中 (${counts.running})` },
@@ -583,10 +597,11 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
           </div>
         ) : (
           <div className="hs-task-card-list">
-            {filteredJobs.map((job) => {
+            {pageJobs.map((job) => {
               const isRunning = job.status === 'running';
               const delta = job.delta_pp;
               const canOpenModel = Boolean(job.after_model_id && availableModelIds.has(job.after_model_id));
+              const modelPair = `${job.before_model_name || job.before_model_id} → ${job.after_model_name || job.after_model_id}`;
 
               return (
                 <div
@@ -595,13 +610,22 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
                 >
                   <div className="hs-task-card-top">
                     <Space size={8} wrap align="center">
-                      <Text strong style={{ fontSize: 14.5 }}>
-                        {job.before_model_name || job.before_model_id}
-                      </Text>
-                      <ArrowRight size={14} style={{ color: 'var(--hs-text-muted)' }} />
-                      <Text strong style={{ fontSize: 14.5, color: 'var(--hs-accent)' }}>
-                        {job.after_model_name || job.after_model_id}
-                      </Text>
+                      {job.display_name ? (
+                        <>
+                          <Text strong style={{ fontSize: 14.5 }}>{job.display_name}</Text>
+                          <Text type="secondary">{modelPair}</Text>
+                        </>
+                      ) : (
+                        <>
+                          <Text strong style={{ fontSize: 14.5 }}>
+                            {job.before_model_name || job.before_model_id}
+                          </Text>
+                          <ArrowRight size={14} style={{ color: 'var(--hs-text-muted)' }} />
+                          <Text strong style={{ fontSize: 14.5, color: 'var(--hs-accent)' }}>
+                            {job.after_model_name || job.after_model_id}
+                          </Text>
+                        </>
+                      )}
                       <Tag
                         bordered={false}
                         color={evalStatusColor(job)}
@@ -795,6 +819,7 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
                               查看模型
                             </Button>
                           )}
+                          <JobRecordActions kind="evaluation" id={job.eval_id} name={job.display_name || modelPair} onChange={onRefresh} />
                         </>
                       )}
                     </Space>
@@ -804,6 +829,7 @@ export const EvaluationJobsListView: React.FC<EvaluationJobsListViewProps> = ({
             })}
           </div>
         )}
+        {pagination}
       </div>
     </div>
   );

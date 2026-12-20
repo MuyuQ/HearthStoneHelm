@@ -515,6 +515,52 @@ def api_hearthpilot_status() -> dict[str, Any]:
     }
 
 
+def _sync_strategy_for_pilot_root(
+    pilot_root: str,
+    *,
+    engine_name: str = "",
+) -> tuple[Optional[str], Optional[str]]:
+    """Auto-sync HearthPilot strategy deck when switching to a single-deck custom engine fork."""
+    raw_root = str(pilot_root or "").strip()
+    if not raw_root:
+        return None, None
+    try:
+        from hshelm_sim_pilot.custom_pilot import infer_pilot_root_target_deck
+        from hshelm_sim_pilot.planner import resolve_hearthpilot_paths
+
+        resolved = resolve_hearthpilot_paths(pilot_root=raw_root)
+        ckpt_name = Path(resolved["checkpoint"]).name if resolved.get("checkpoint") else ""
+        inferred_deck = infer_pilot_root_target_deck(
+            raw_root,
+            display_name=engine_name,
+            checkpoint_name=ckpt_name,
+        )
+    except Exception:
+        return None, None
+    if not inferred_deck:
+        return None, None
+
+    target_strategy = f"hearthpilot:{inferred_deck}"
+    cur_strategy = cfg_mod.strategy_setting()
+    if cur_strategy and not cur_strategy.startswith("hearthpilot:"):
+        return None, None
+    try:
+        if cur_strategy != target_strategy:
+            cfg_mod.save_strategy_setting(target_strategy)
+    except KeyError:
+        return None, None
+
+    fsm_action = sys.modules.get("hshelm_operator.actuator.fsm_action")
+    engine = getattr(fsm_action, "_decision_engine", None) if fsm_action is not None else None
+    if engine is not None and hasattr(engine, "set_strategy_key"):
+        try:
+            engine.set_strategy_key(target_strategy)
+            fsm_action._decision_engine_strategy = target_strategy
+        except Exception:
+            pass
+    return inferred_deck, target_strategy
+
+
 def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     from hshelm_sim_pilot.planner import (
         evict_pilot_module_cache,
@@ -601,9 +647,27 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
             return {"ok": False, "error": f"热重载模型失败：{exc}", "config": saved}
 
     env = probe_hearthpilot_environment()
+    synced_deck_name: Optional[str] = None
+    synced_strategy: Optional[str] = None
+    if pilot_root_changed and saved.get("pilot_root"):
+        engine_name = str(body.get("engine_name") or "").strip()
+        if not engine_name:
+            try:
+                for item in _custom_pilot_mgr().list_engines(active_pilot_root=saved.get("pilot_root")):
+                    if item.get("is_active"):
+                        engine_name = str(item.get("name") or "").strip()
+                        break
+            except Exception:
+                pass
+        synced_deck_name, synced_strategy = _sync_strategy_for_pilot_root(
+            saved["pilot_root"],
+            engine_name=engine_name,
+        )
+
     if pilot_root_changed:
         label = Path(saved["pilot_root"]).name if saved.get("pilot_root") else "内置官方 HearthPilot"
-        msg = f"已切换引擎目录至「{label}」，并自动匹配该目录权重"
+        sync_note = f"（已自动联动套牌「{synced_deck_name}」）" if synced_deck_name else ""
+        msg = f"已切换引擎目录至「{label}」，并自动匹配该目录权重{sync_note}"
         state.log("SYS", msg)
     else:
         msg = "HearthPilot 推理配置已保存并热重载"
@@ -614,6 +678,8 @@ def api_save_hearthpilot(body: Optional[dict[str, Any]] = None) -> dict[str, Any
         "environment": env,
         "custom_engines": _custom_pilot_mgr().list_engines(active_pilot_root=saved.get("pilot_root")),
         "reloaded": reloaded,
+        "synced_strategy": synced_strategy,
+        "synced_deck_name": synced_deck_name,
     }
 
 
@@ -663,17 +729,23 @@ def api_custom_pilots_import_zip(body: Optional[dict[str, Any]] = None) -> tuple
     build_warning = str(res.get("build_warning") or "")
     activation_result = None
     if activate:
-        activation_result = api_save_hearthpilot({"pilot_root": engine["root_path"], "reload": True})
+        activation_result = api_save_hearthpilot(
+            {"pilot_root": engine["root_path"], "engine_name": engine["name"], "reload": True}
+        )
 
     cfg = cfg_mod.hearthpilot_settings()
     engines = _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root"))
     from hshelm_sim_pilot.planner import probe_hearthpilot_environment
 
+    synced_deck_name = (activation_result or {}).get("synced_deck_name")
+    synced_strategy = (activation_result or {}).get("synced_strategy")
     msg = f"已导入魔改引擎「{engine['name']}」"
     if res.get("built"):
         msg += "并完成 Experiment.dll 编译"
     if activate and activation_result and activation_result.get("ok"):
         msg += "，已切换为当前引擎"
+        if synced_deck_name:
+            msg += f"并自动联动套牌「{synced_deck_name}」"
     if build_warning:
         msg += f"（自动编译未通过，可点击重新编译：{build_warning}）"
     state.log("SYS", msg)
@@ -686,6 +758,8 @@ def api_custom_pilots_import_zip(body: Optional[dict[str, Any]] = None) -> tuple
         "build_warning": build_warning,
         "config": cfg,
         "environment": probe_hearthpilot_environment(),
+        "synced_strategy": synced_strategy,
+        "synced_deck_name": synced_deck_name,
     }, 200
 
 
@@ -713,17 +787,23 @@ def api_custom_pilots_clone_git(body: Optional[dict[str, Any]] = None) -> tuple[
     build_warning = str(res.get("build_warning") or "")
     activation_result = None
     if activate:
-        activation_result = api_save_hearthpilot({"pilot_root": engine["root_path"], "reload": True})
+        activation_result = api_save_hearthpilot(
+            {"pilot_root": engine["root_path"], "engine_name": engine["name"], "reload": True}
+        )
 
     cfg = cfg_mod.hearthpilot_settings()
     engines = _custom_pilot_mgr().list_engines(active_pilot_root=cfg.get("pilot_root"))
     from hshelm_sim_pilot.planner import probe_hearthpilot_environment
 
+    synced_deck_name = (activation_result or {}).get("synced_deck_name")
+    synced_strategy = (activation_result or {}).get("synced_strategy")
     msg = f"已从 Git 拉取魔改引擎「{engine['name']}」"
     if res.get("built"):
         msg += "并完成 Experiment.dll 编译"
     if activate and activation_result and activation_result.get("ok"):
         msg += "，已切换为当前引擎"
+        if synced_deck_name:
+            msg += f"并自动联动套牌「{synced_deck_name}」"
     if build_warning:
         msg += f"（自动编译未通过，可点击重新编译：{build_warning}）"
     state.log("SYS", msg)
@@ -736,6 +816,8 @@ def api_custom_pilots_clone_git(body: Optional[dict[str, Any]] = None) -> tuple[
         "build_warning": build_warning,
         "config": cfg,
         "environment": probe_hearthpilot_environment(),
+        "synced_strategy": synced_strategy,
+        "synced_deck_name": synced_deck_name,
     }, 200
 
 
@@ -781,7 +863,7 @@ def api_custom_pilots_activate(body: Optional[dict[str, Any]] = None) -> tuple[d
     eng = _custom_pilot_mgr().get_engine(pilot_id)
     if eng is None:
         return {"ok": False, "error": f"未找到自定义引擎：{pilot_id}"}, 404
-    res = api_save_hearthpilot({"pilot_root": eng["root_path"], "reload": True})
+    res = api_save_hearthpilot({"pilot_root": eng["root_path"], "engine_name": eng["name"], "reload": True})
     return res, 200 if res.get("ok") else 400
 
 
@@ -910,10 +992,26 @@ def api_launch_box(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     }
 
 
+def api_quit_box() -> dict[str, Any]:
+    if sys.platform != "win32":
+        return {"ok": False, "error": "退出炉石盒子仅支持 Windows。"}
+    with state.CTRL.lock:
+        if state.CTRL.automation_thread is not None or state.CTRL.starting or state.CTRL.advisor is not None:
+            return {"ok": False, "error": "请先停止当前运行任务，再退出炉石盒子。"}
+    from hshelm_strategies.hsbox.box_api.launcher import quit_box
+
+    result = quit_box(exe=str(cfg_mod.box_dom_settings().get("exe_path") or ""))
+    state.LIVE_SERVICES_CACHE["ts"] = 0.0
+    cached_box_status(force=True)
+    message = str(result["message"])
+    state.log("SYS" if result["ok"] else "WARN", message)
+    return {"ok": True, "message": message} if result["ok"] else {"ok": False, "error": message}
+
+
 def api_align_hs_window(body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     body = body or {}
     if sys.platform != "win32":
-        return {"ok": False, "error": "窗口尺寸对齐仅支持 Windows。"}
+        return {"ok": False, "error": "调整炉石窗口尺寸仅支持 Windows。"}
     try:
         width = int(body.get("width") or 1920)
         height = int(body.get("height") or 1080)
@@ -924,22 +1022,31 @@ def api_align_hs_window(body: Optional[dict[str, Any]] = None) -> dict[str, Any]
     hwnd = hs_window.hearthstone_hwnd()
     if not hwnd:
         return {"ok": False, "error": "未检测到正在运行的《炉石传说》窗口，请先启动游戏。"}
+    current = hs_window.current_client_size(hwnd)
+    if current == (width, height):
+        return {"ok": True, "width": width, "height": height, "message": f"炉石窗口已是 {width}×{height}。"}
     if not hs_window.has_thickframe(hwnd):
-        cur = hs_window.current_client_size(hwnd)
-        size_txt = f"{cur[0]}×{cur[1]}" if cur else "未知"
+        size_txt = f"{current[0]}×{current[1]}" if current else "未知"
         return {
             "ok": False,
-            "error": f"当前炉石为全屏/无边框模式（{size_txt}），请在游戏「选项 → 图形」中切换为窗口化并选择 1920×1080。",
+            "error": f"当前炉石为全屏或无边框模式（{size_txt}），请在游戏「选项 → 图形」中切换至窗口化，再选择 {width}×{height}。",
         }
     actual = hs_window.set_client_size(width, height, hwnd=hwnd)
     if not actual:
         return {"ok": False, "error": "调整炉石窗口尺寸失败（请确认以管理员身份运行）。"}
+    if actual != (width, height):
+        return {
+            "ok": False,
+            "width": actual[0],
+            "height": actual[1],
+            "error": f"当前窗口为 {actual[0]}×{actual[1]}，请在炉石「选项 → 图形」中选择 {width}×{height}。",
+        }
     state.log("SYS", f"已将炉石窗口客户区调整为 {actual[0]}×{actual[1]}。")
     return {
         "ok": True,
         "width": actual[0],
         "height": actual[1],
-        "message": f"炉石窗口客户区已对齐为 {actual[0]}×{actual[1]}",
+        "message": f"炉石窗口已调整为 {actual[0]}×{actual[1]}。",
     }
 
 

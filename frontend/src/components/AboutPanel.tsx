@@ -8,8 +8,12 @@ import {
   Sparkle,
   Star,
 } from '@phosphor-icons/react';
+import { ReleaseUpdatePanel } from './ReleaseUpdatePanel';
 
 const { Paragraph, Text, Title } = Typography;
+
+declare const __HS_DESKTOP_VERSION__: string;
+const APP_VERSION = String(__HS_DESKTOP_VERSION__ || '1.4.0').replace(/^v/i, '');
 
 export const GITHUB_REPO_URL = 'https://github.com/xingbofeng/HearthStoneHelm';
 export const GITHUB_ISSUES_URL = 'https://github.com/xingbofeng/HearthStoneHelm/issues';
@@ -68,6 +72,9 @@ export const AboutPanel: React.FC = () => {
                 <Title level={3} style={{ margin: 0, letterSpacing: '-0.02em' }}>
                   炉石星舵 · HearthStoneHelm
                 </Title>
+                <Tag bordered={false} color="default" style={{ margin: 0, fontWeight: 700 }}>
+                  v{APP_VERSION}
+                </Tag>
                 <Tag bordered={false} color="processing" style={{ margin: 0, fontWeight: 600 }}>
                   AGPL-3.0 开源
                 </Tag>
@@ -114,6 +121,8 @@ export const AboutPanel: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <ReleaseUpdatePanel />
 
       {/* Upstream Acknowledgements */}
       <div className="hs-bezel">

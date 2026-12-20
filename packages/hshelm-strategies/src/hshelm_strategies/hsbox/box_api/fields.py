@@ -78,7 +78,8 @@ def parse_ai_win_rate(text) -> float | None:
         return None
     lines = _lines(text)
     for index, line in enumerate(lines):
-        if "预估胜率" not in line:
+        low = line.lower()
+        if "预估胜率" not in line and "ai胜率" not in low:
             continue
         inline = re.search(r"(\d{1,3}(?:\.\d+)?)%", line)
         if inline and 0.0 <= float(inline.group(1)) <= 100.0:

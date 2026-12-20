@@ -1345,7 +1345,8 @@ class ManualController:
                         != action.timeline_card_id):
                     return self._reject("时间线选项已变化，未执行操作。")
                 self.executor.choose_timeline(action.timeline_card_id)
-                return ActionExecutionResult(True, "已选择时间线按钮。")
+                label = "回溯" if action.timeline_card_id == "TIME_000tb" else "维持"
+                return ActionExecutionResult(True, f"已点击{label}。")
             if (action.choice_count not in (1, 2, 3, 4)
                     or not 0 <= action.choice_index < action.choice_count):
                 return self._reject("发现选项位置已经失效，未执行操作。")

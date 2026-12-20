@@ -579,6 +579,9 @@ def initialize_recommendation_automation():
     else:
         engine = get_decision_engine(strategy)
         engine.reset_game()
+        warmup = getattr(engine, "warmup_async", None)
+        if callable(warmup):
+            warmup()
 
     def read_box_mulligan():
         evidence = active_mulligan_reader.read(
@@ -1624,20 +1627,46 @@ def ChoosingCardAction():
         waiting_generation = log_state.game_generation
         delay = recommendation_config.mulligan_ready_delay_seconds
         if not uses_box_ai():
-            # Native HearthPilot mode: don't sleep a blind 18s once the Mulligan
-            # confirm button is already rendered on screen! Poll after 2.5s intro.
-            _sleep_with_delay(min(2.5, float(delay)), "换牌前准备")
-            deadline = time.monotonic() + max(0.0, float(delay) - 2.5)
-            while time.monotonic() < deadline and not quitting_flag:
-                snap_chk = refresh_snapshot()
-                if snap_chk is None or snap_chk.is_end or snap_chk.game_num_turns_in_play > 0:
-                    break
-                # Power.log 在 CREATE_GAME 瞬间就置 is_my_mulligan_input=True（此时 13s 开场
-                # VS 动画仍在播放），所以提早放行必须以画面真画出「确认」按钮（Vision OCR）为准！
-                if _ocr_confirm_button_present():
-                    time.sleep(0.65)
-                    break
-                time.sleep(0.35)
+            _eng = _decision_engine
+            _warmup = getattr(_eng, "warmup_async", None)
+            if callable(_warmup):
+                _warmup()
+            if _fsm_ocr_probes.ocr_backend_is_cold_paddle(sys.modules[__name__]):
+                # Windows HearthPilot mode: NEVER trigger a ~35s cold PaddleOCR load
+                # just to probe the Confirm button! Wait out the bounded mulligan intro
+                # in interruptible ticks while HearthPilot warms up in parallel.
+                wait_sec = max(0.0, float(delay))
+                try:
+                    manual_controller.output(f"[SYS] 换牌前准备：延时 {wait_sec:.0f}s 后……")
+                except Exception:
+                    pass
+                try:
+                    deadline = time.monotonic() + wait_sec
+                    while time.monotonic() < deadline and not quitting_flag:
+                        snap_chk = refresh_snapshot()
+                        if snap_chk is None or snap_chk.is_end or snap_chk.game_num_turns_in_play > 0:
+                            break
+                        time.sleep(min(0.35, max(0.0, deadline - time.monotonic())))
+                finally:
+                    try:
+                        manual_controller.output("[SYS] 延时结束")
+                    except Exception:
+                        pass
+            else:
+                # Native HearthPilot mode (macOS Apple Vision or warm OCR): don't sleep
+                # a blind 18s once the Mulligan confirm button is already rendered on screen!
+                _sleep_with_delay(min(2.5, float(delay)), "换牌前准备")
+                deadline = time.monotonic() + max(0.0, float(delay) - 2.5)
+                while time.monotonic() < deadline and not quitting_flag:
+                    snap_chk = refresh_snapshot()
+                    if snap_chk is None or snap_chk.is_end or snap_chk.game_num_turns_in_play > 0:
+                        break
+                    # Power.log 在 CREATE_GAME 瞬间就置 is_my_mulligan_input=True（此时 13s 开场
+                    # VS 动画仍在播放），所以提早放行必须以画面真画出「确认」按钮（Vision OCR）为准！
+                    if _ocr_confirm_button_present():
+                        time.sleep(0.65)
+                        break
+                    time.sleep(0.35)
         else:
             # 用统一的 _sleep_with_delay：推送"延时 Ns 后"启动浮窗进度条，
             # sleep 后再推"延时结束"清除，与换牌重试的进度表行为一致。

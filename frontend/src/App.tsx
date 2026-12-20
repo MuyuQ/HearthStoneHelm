@@ -127,14 +127,20 @@ function InnerShell({
   }, []);
 
   useEffect(() => {
-    void fetchStatus();
+    let active = true;
+    let timer: number | undefined;
+    const pollStatus = async () => {
+      await fetchStatus();
+      if (active) timer = window.setTimeout(pollStatus, 1000);
+    };
+
+    void pollStatus();
     void fetchPilot();
 
-    const timer = window.setInterval(() => {
-      void fetchStatus();
-    }, 1000);
-
-    return () => window.clearInterval(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [fetchStatus, fetchPilot]);
 
   const handleEmergencyCancel = useCallback(async () => {
@@ -303,14 +309,16 @@ function InnerShell({
                 {showInitPage
                   ? '系统授权'
                   : !connected
-                    ? '连接后端中…'
-                    : status?.advising
-                      ? '只读推荐'
-                    : isRunning
-                      ? `运行中 · ${status?.state_label || '对战'}`
-                      : status?.phase === 'waiting'
-                        ? '定时待命'
-                        : '就绪待机'}
+                    ? '正在重新连接…'
+                    : !status
+                      ? '准备中…'
+                      : status.advising
+                        ? '只读推荐'
+                        : isRunning
+                          ? `运行中 · ${status.state_label || '对战'}`
+                          : status.phase === 'waiting'
+                            ? '定时待命'
+                            : '就绪待机'}
               </Tag>
             </div>
           </div>
@@ -461,7 +469,7 @@ function InnerShell({
               />
             ) : (
               <>
-                {activeTab === 'cockpit' && (
+                {activeTab === 'cockpit' && (status ? (
                   <RunCockpit
                     connected={connected}
                     status={status}
@@ -476,11 +484,13 @@ function InnerShell({
                       setTrainingSubTab('models');
                       setActiveTab('training');
                     }}
-                    onOpenEngineManager={() => {
-                      setActiveTab('system');
-                    }}
                   />
-                )}
+                ) : (
+                  <div className="hs-cockpit-loading" role="status">
+                    <Spin size="small" />
+                    <span>{connected ? '正在准备作战中枢…' : '暂时无法连接，正在重试…'}</span>
+                  </div>
+                ))}
                 {activeTab === 'training' && (
                   <ModelTrainingPanel
                     subTab={trainingSubTab}
@@ -498,9 +508,7 @@ function InnerShell({
                 {activeTab === 'system' && (
                   <ScheduleSystemPanel
                     status={status}
-                    pilotInfo={pilotInfo}
                     onRefreshStatus={fetchStatus}
-                    onRefreshPilot={fetchPilot}
                   />
                 )}
                 {activeTab === 'about' && <AboutPanel />}

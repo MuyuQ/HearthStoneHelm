@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Callable
 import uuid
 
 TORCH = "2.15.0"
@@ -37,6 +37,8 @@ CUDA_INDEXES = {
         "https://download.pytorch.org/whl/cu124",
     ],
 }
+
+CudaProgress = Callable[[str, int | None, int | None], None]
 
 _SMOKE_CODE = (
     "import sys\n"
@@ -297,13 +299,28 @@ def activate(root: Path) -> bool:
     return False
 
 
-def install(root: Path, run, emit, *, mirror: str = "tuna") -> bool:
+def install(root: Path, run, emit, *, mirror: str = "tuna", progress: CudaProgress | None = None) -> bool:
+    def report(phase: str, downloaded: int | None = None, total: int | None = None) -> None:
+        if progress is not None:
+            progress(phase, downloaded, total)
+
+    def emit_pip(line: str) -> None:
+        counts = re.fullmatch(r"Progress (\d+) of (\d+)", line.strip())
+        if counts:
+            report("downloading", int(counts[1]), int(counts[2]) or None)
+            return
+        if line.startswith("Installing collected packages:"):
+            report("installing")
+        emit(line)
+
+    report("preparing")
     gpu_info = probe_nvidia_gpu_details()
     plan = select_cuda_plan(gpu_info, mirror=mirror)
     base = root / "data" / "cuda"
     base.mkdir(parents=True, exist_ok=True)
     target = base / plan["variant"]
     if target.exists():
+        report("verifying")
         if _usable(target):
             gpu_label = gpu_info.get("gpu_name") or plan["tag"].upper()
             emit(f"[CUDA] 已检测到可用 {plan['tag'].upper()} 加速组件（{gpu_label}），无需重复安装。")
@@ -321,61 +338,40 @@ def install(root: Path, run, emit, *, mirror: str = "tuna") -> bool:
     staging_root.mkdir(parents=True, exist_ok=True)
     try:
         staged = staging_root / "wheel"
+        pip_install = [
+            sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            "install", "--no-cache-dir", "--no-deps", "--no-compile", "--target", str(staged),
+        ]
+        if progress is not None:
+            pip_install.extend(["--progress-bar", "raw"])
         rc = 1
         if plan["direct_wheel"]:
+            report("downloading")
             emit(f"[CUDA] 正在下载校验版 {plan['variant']} wheel…")
             rc = run(
-                [
-                    sys.executable,
-                    "-I",
-                    "-m",
-                    "pip",
-                    "--isolated",
-                    "--disable-pip-version-check",
-                    "install",
-                    "--no-cache-dir",
-                    "--no-deps",
-                    "--no-index",
-                    "--no-compile",
-                    "--target",
-                    str(staged),
-                    plan["direct_wheel"],
-                ],
+                [*pip_install, "--no-index", plan["direct_wheel"]],
                 cwd=root,
                 env=dict(os.environ),
-                emit=emit,
+                emit=emit_pip,
             )
         if rc != 0:
             for idx_url in plan["indexes"]:
                 if staged.exists():
                     shutil.rmtree(staged, ignore_errors=True)
+                report("downloading")
                 emit(f"[CUDA] 正在从 {idx_url} 拉取 {plan['tag'].upper()} 版 PyTorch…")
                 rc = run(
-                    [
-                        sys.executable,
-                        "-I",
-                        "-m",
-                        "pip",
-                        "--isolated",
-                        "--disable-pip-version-check",
-                        "install",
-                        "--no-cache-dir",
-                        "--no-deps",
-                        "--no-compile",
-                        "--index-url",
-                        idx_url,
-                        "--target",
-                        str(staged),
-                        "torch>=2.3",
-                    ],
+                    [*pip_install, "--index-url", idx_url, "torch>=2.3"],
                     cwd=root,
                     env=dict(os.environ),
-                    emit=emit,
+                    emit=emit_pip,
                 )
                 if rc == 0:
                     break
                 emit(f"[CUDA] 当前源安装失败（退出码 {rc}），准备切换下一源…")
 
+        if rc == 0:
+            report("verifying")
         if rc or not _usable(staged):
             raise RuntimeError(
                 f"CUDA ({plan['tag'].upper()}) 下载或真实 GPU 推理校验失败（退出码 {rc}）。请检查网络和 NVIDIA 驱动，内置 CPU 环境仍可正常使用。"

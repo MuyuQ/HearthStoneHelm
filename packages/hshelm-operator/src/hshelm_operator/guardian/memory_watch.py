@@ -26,12 +26,19 @@ except Exception:  # pragma: no cover - psutil 是可选依赖，缺了照常跑
 _MB = 1024.0 * 1024.0
 
 # 阈值（MB）：整局结束时 RSS 超过回收阈值就让集成方回收 OCR 引擎；
-# 回收后仍超过告警阈值，说明回收也压不下来，建议重启控制台。
+# 回收后仍超过告警阈值，说明回收也压不下来，建议重启应用。
+# 注意：Windows 下主进程常驻依赖 + PaddleOCR 基线本身可达 800~1200 MB，
+# 因此回收/告警阈值同时结合基线增量（baseline + DELTA），避免常态下误触发
+# 高频 reload() 导致 C++ native 堆碎片反而越回收越高。
 MEMORY_RECYCLE_MB = 900
 MEMORY_WARN_MB = 1400
 MEMORY_MIDGAME_RECYCLE_MB = 1100
+MEMORY_RECYCLE_DELTA_MB = 600
+MEMORY_WARN_DELTA_MB = 900
+MEMORY_WIN_HARD_RECYCLE_MB = 2200
+MEMORY_WIN_HARD_RECYCLE_DELTA_MB = 1000
 MEMORY_CHECK_INTERVAL_SECONDS = 60.0
-MEMORY_RECYCLE_COOLDOWN_SECONDS = 180.0
+MEMORY_RECYCLE_COOLDOWN_SECONDS = 600.0
 
 # 进程内观测状态：基线 = 第一次观测到的 RSS；峰值 = 至今观测到的最大 RSS。
 _baseline = None
@@ -150,7 +157,12 @@ def maybe_recycle(
         _remember(rss)
         if _baseline is None:
             _baseline = rss
-        if rss < float(threshold_mb):
+        effective_threshold = float(threshold_mb)
+        if effective_threshold == float(MEMORY_MIDGAME_RECYCLE_MB):
+            effective_threshold = max(
+                effective_threshold, float(_baseline) + float(MEMORY_RECYCLE_DELTA_MB)
+            )
+        if rss < effective_threshold:
             return "ok"
 
         if on_shrink is not None:
@@ -165,11 +177,21 @@ def maybe_recycle(
                 after = None
             if after is not None:
                 _remember(after)
-                if after < float(threshold_mb):
+                if after < effective_threshold:
                     print_info.info_print(
                         f"[SYS] 内存轻回收：RSS {rss:.0f} → {after:.0f} MB")
                     return "shrunk"
                 rss = after
+
+        # Windows 上 PaddlePaddle C++ predictor 销毁重建不会把 native 堆还给 OS，
+        # 高频 mid-game reload 反而制造碎片并导致局中卡顿；仅在确实异常暴涨时重建。
+        if os.name == "nt":
+            win_hard_threshold = max(
+                float(MEMORY_WIN_HARD_RECYCLE_MB),
+                float(_baseline) + float(MEMORY_WIN_HARD_RECYCLE_DELTA_MB),
+            )
+            if rss < win_hard_threshold:
+                return "shrunk"
 
         with _lock:
             if now - _last_recycle_at < float(recycle_cooldown):
@@ -191,7 +213,10 @@ def maybe_recycle(
             print_info.info_print(
                 f"[SYS] 内存周期回收：RSS {rss:.0f} → {after:.0f} MB")
             rss = after
-        if rss >= MEMORY_WARN_MB:
+        effective_warn_mb = max(
+            float(MEMORY_WARN_MB), float(_baseline) + float(MEMORY_WARN_DELTA_MB)
+        )
+        if rss >= effective_warn_mb:
             should_warn = False
             with _lock:
                 if now - _last_warn_at >= float(recycle_cooldown):
@@ -200,7 +225,7 @@ def maybe_recycle(
             if should_warn:
                 print_info.warn_print(
                     f"[WARN] 内存占用偏高（{rss:.0f} MB），"
-                    f"建议重启控制台：hsctl serve restart")
+                    f"建议重启炉石星舵应用释放内存")
         return "recycled"
     except Exception:
         return "unavailable"
@@ -210,9 +235,8 @@ def note_game_end(on_recycle=None, rss_reader=rss_mb):
     """每局结束调用：打一行 RSS；过高时先回收 OCR 引擎再诊断。
 
     - 总是打一行 ``[SYS] 内存 RSS … MB（较基线 … MB / 峰值 … MB）``；
-    - RSS >= ``MEMORY_RECYCLE_MB``：调 ``on_recycle()``（None 则跳过），
-      再打回收后的 RSS；
-    - 回收后 RSS 仍 >= ``MEMORY_WARN_MB``：warn 建议重启控制台。
+    - RSS 超过回收阈值（且相对基线显著上涨）时调 ``on_recycle()``；
+    - 回收后 RSS 仍超过告警阈值：warn 建议重启应用。
 
     ``rss_reader`` 可注入（默认 :func:`rss_mb`）便于测试；回收回调抛异常也
     不影响本局收尾。所有异常都在这里兜住，观测逻辑绝不能打断对局循环。
@@ -233,7 +257,17 @@ def note_game_end(on_recycle=None, rss_reader=rss_mb):
         print_info.info_print(
             f"[SYS] 内存 RSS {rss:.0f} MB（较基线 {rss - baseline:+.0f} MB / "
             f"峰值 {peak:.0f} MB）")
-        if rss >= MEMORY_RECYCLE_MB:
+        effective_recycle_mb = max(
+            float(MEMORY_RECYCLE_MB),
+            float(baseline) + float(MEMORY_RECYCLE_DELTA_MB),
+        )
+        if os.name == "nt":
+            effective_recycle_mb = max(
+                effective_recycle_mb,
+                float(MEMORY_WIN_HARD_RECYCLE_MB),
+                float(baseline) + float(MEMORY_WIN_HARD_RECYCLE_DELTA_MB),
+            )
+        if rss >= effective_recycle_mb:
             if on_recycle is not None:
                 try:
                     on_recycle()
@@ -248,10 +282,14 @@ def note_game_end(on_recycle=None, rss_reader=rss_mb):
                 print_info.info_print(
                     f"[SYS] 内存回收后：RSS {rss:.0f} → {after:.0f} MB")
                 rss = after
-        if rss >= MEMORY_WARN_MB:
+        effective_warn_mb = max(
+            float(MEMORY_WARN_MB),
+            float(baseline) + float(MEMORY_WARN_DELTA_MB),
+        )
+        if rss >= effective_warn_mb:
             print_info.warn_print(
                 f"[WARN] 内存占用偏高（{rss:.0f} MB），"
-                f"建议重启控制台：hsctl serve restart")
+                f"建议重启炉石星舵应用释放内存")
     except Exception:
         # 观测 / 日志失败一律不外溢：每局收尾不能被内存观测打断。
         pass

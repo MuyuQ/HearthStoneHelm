@@ -90,6 +90,42 @@ def test_cuda_becomes_available_only_after_child_validation(tmp_path, monkeypatc
     assert os.environ["PYTHONPATH"].endswith(os.pathsep + "sdk")
 
 
+def test_cuda_installer_reports_raw_download_and_restarts_progress_on_fallback(tmp_path, monkeypatch):
+    import cuda_runtime
+
+    monkeypatch.setattr(cuda_runtime, "probe_nvidia_gpu_details", lambda: {})
+    monkeypatch.setattr(cuda_runtime, "_usable", lambda _: True)
+    monkeypatch.setattr(cuda_runtime, "_reset_windows_acl", lambda _: None)
+    progress = []
+    logs = []
+    attempts = 0
+
+    def install_wheel(cmd, *, emit, **_):
+        nonlocal attempts
+        attempts += 1
+        assert cmd[cmd.index("--progress-bar") + 1] == "raw"
+        emit("Progress 512 of 1024")
+        if attempts == 1:
+            return 1
+        emit("Progress 1024 of 1024")
+        emit("Installing collected packages: torch")
+        Path(cmd[cmd.index("--target") + 1]).mkdir()
+        return 0
+
+    assert cuda_runtime.install(tmp_path, install_wheel, logs.append, progress=lambda *update: progress.append(update))
+    assert progress == [
+        ("preparing", None, None),
+        ("downloading", None, None),
+        ("downloading", 512, 1024),
+        ("downloading", None, None),
+        ("downloading", 512, 1024),
+        ("downloading", 1024, 1024),
+        ("installing", None, None),
+        ("verifying", None, None),
+    ]
+    assert not any(line.startswith("Progress ") for line in logs)
+
+
 def test_packaged_windows_wheels_only_install_one_cv2():
     from build_runtime import requirements
     text = requirements(True)
