@@ -233,22 +233,22 @@ def test_planner_start_client_passes_no_bf16_for_legacy_cuda_gpu(tmp_path: Path)
     fake_mod = type(sys)("decision_client")
     fake_mod.DecisionClient = DummyClient
 
-    # Ensure torch is already imported before patch.dict(sys.modules, ...) snapshots sys.modules,
-    # otherwise PyTorch 2.15+ rejects re-importing torch in the second with-block.
-    import torch  # noqa: F401
-
     with (
         patch.dict(sys.modules, {"decision_client": fake_mod}),
-        patch("torch.cuda.is_available", return_value=True),
-        patch("torch.cuda.is_bf16_supported", return_value=False),
+        patch(
+            "hshelm_sim_pilot.hardware.probe_torch_runtime_subprocess",
+            return_value={"torch_ok": True, "cuda_ok": True, "bf16_ok": False},
+        ),
     ):
         HearthPilotPlanner.start_client(paths, device_override="cuda")
     assert "--no-bf16" in captured[-1]["backend_command"]
 
     with (
         patch.dict(sys.modules, {"decision_client": fake_mod}),
-        patch("torch.cuda.is_available", return_value=True),
-        patch("torch.cuda.is_bf16_supported", return_value=True),
+        patch(
+            "hshelm_sim_pilot.hardware.probe_torch_runtime_subprocess",
+            return_value={"torch_ok": True, "cuda_ok": True, "bf16_ok": True},
+        ),
     ):
         HearthPilotPlanner.start_client(paths, device_override="cuda")
     assert "--no-bf16" not in captured[-1]["backend_command"]

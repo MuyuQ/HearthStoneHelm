@@ -125,9 +125,8 @@ def test_custom_pilot_switch_auto_syncs_target_deck(tmp_path, monkeypatch):
     assert res_en["synced_deck_name"] == "主厨德"
     assert cfg_mod.strategy_setting() == "hearthpilot:主厨德"
 
-    # 3. Does NOT hijack Box mode on Windows
-    monkeypatch.setattr(cfg_mod.sys, "platform", "win32")
-    cfg_mod.save_strategy_setting("hsbox")
+    # 3. Does NOT hijack Box mode (never mutate global sys.platform on macOS — breaks shutil.which)
+    monkeypatch.setattr(cfg_mod, "strategy_setting", lambda: "hsbox")
     res_box = settings.api_save_hearthpilot({"pilot_root": str(fork_dir)})
     assert res_box["ok"] is True
     assert res_box["synced_strategy"] is None
