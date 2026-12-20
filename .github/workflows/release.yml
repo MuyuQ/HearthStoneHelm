@@ -316,9 +316,9 @@ jobs:
 
           ### 安装说明 · Windows 10 / 11（x64）
           1. 下载 **`HearthStoneHelm-Setup-__VER__-win-x64.exe`**（标准安装包）或 **`HearthStoneHelm-Portable-__VER__-win-x64.exe`**（绿色便携版）；
-          2. 安装包与便携版均已内嵌 **`requireAdministrator`** 提权清单，双击运行后在 UAC 弹窗点击「是」即自动以管理员身份启动（确保鼠标点击、全局急停 `Ctrl + Q` 与一键拉起炉石盒子可用）；
+          2. 默认以标准用户权限（`asInvoker`）静默启动免 UAC 弹窗，仅在启动/重启炉石盒子或控制管理员权限游戏客户端时按需申请管理员权限；
           3. 内置 CPU 推理、模拟器及 OCR 模型。NVIDIA 用户可在「模型训练」按需下载 CUDA 组件，验证通过后重启生效。盒子模式需自行安装炉石盒子。
-          4. 在 **作战中枢** 可自由切换三种决策模式：**HearthPilot 本地模型**、**盒子 DOM（9222 直读）**、**盒子 OCR**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
+          4. 在 **作战中枢** 默认启用 **盒子 DOM（9222 直读）**，并可自由切换 **盒子 OCR** 与 **HearthPilot 本地模型**，支持一键「启动盒子 / 校验区域 / 校准推荐区域 / 对齐 1920×1080」与盒子掉线自动重拉守护。
 
           ### 安装说明 · macOS Apple Silicon（arm64）
           1. 下载 **`HearthStoneHelm-__VER__-arm64.dmg`**（或 `HearthStoneHelm-__VER__-arm64-mac.zip`）；

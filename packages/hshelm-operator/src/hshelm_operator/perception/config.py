@@ -533,9 +533,9 @@ DEFAULT_BOX_FALLBACK = {
 }
 
 # 盒子推荐「非 OCR 模式」（R20）：盒子带 --remote-debugging-port 启动时，用
-# Chrome DevTools 协议直接读覆盖层网页 DOM 文本，跳过 OCR。默认关闭；关闭时
-# 行为与现在完全一致。读不到/不稳定时自动回退 OCR（不会让自动化停摆）。
-#   enabled                  ：总开关
+# Chrome DevTools 协议直接读覆盖层网页 DOM 文本，跳过 OCR。Windows 默认开启；
+# 关闭时退回纯 OCR 模式。读不到/不稳定时自动回退 OCR（不会让自动化停摆）。
+#   enabled                  ：总开关（Windows 默认 True，即默认盒子 DOM 模式）
 #   port                     ：CEF 调试端口（HSAng.exe --remote-debugging-port=9222）
 #   stable_interval_seconds  ：DOM 双读一致闸门的间隔（替代 OCR 多帧稳定）
 #   read_timeout_seconds     ：单次 CDP 读取超时
@@ -547,7 +547,7 @@ DEFAULT_BOX_FALLBACK = {
 #   ocr_fallback             ：OCR 兜底总开关（已用 DOM 替代的字段才受影响）：
 #                              True = DOM 读不到时退回截图 OCR；False = 严格 DOM，绝不截图
 DEFAULT_BOX_DOM = {
-    "enabled": False,
+    "enabled": True,
     "port": 9222,
     "stable_interval_seconds": 0.12,
     "read_timeout_seconds": 1.5,

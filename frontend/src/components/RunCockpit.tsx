@@ -120,9 +120,9 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       ? 'sdk'
       : isMac || pilotSelected
       ? 'hearthpilot'
-      : serverKey === 'hsbox' && status?.box_dom?.enabled
-      ? 'box_dom'
-      : 'box_ocr'
+      : serverKey === 'hsbox' && status?.box_dom?.enabled === false
+      ? 'box_ocr'
+      : 'box_dom'
   );
   const [selectedSdkKey, setSelectedSdkKey] = useState<string>(
     sdkServerSelected ? serverKey : ''
@@ -145,7 +145,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
 
   useEffect(() => {
     if (!isMac && serverKey === 'hsbox') {
-      setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
+      setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
     } else if (isExternalSdkKey(serverKey)) {
       setSelectedSdkKey(serverKey);
       setDecisionMode('sdk');
@@ -194,7 +194,7 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
         message.error(res.error || '切换策略套牌失败');
       } else {
         if (nextKey === 'hsbox') {
-          setDecisionMode(status?.box_dom?.enabled ? 'box_dom' : 'box_ocr');
+          setDecisionMode(status?.box_dom?.enabled === false ? 'box_ocr' : 'box_dom');
         } else if (isExternalSdkKey(nextKey)) {
           setDecisionMode('sdk');
           setSelectedSdkKey(nextKey);
@@ -873,8 +873,8 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                     disabled={isRunning || advising || Boolean(busyAction)}
                     style={{ minWidth: 210, maxWidth: 260 }}
                     options={[
-                      { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
                       { value: 'box_dom', label: '盒子 DOM', disabled: isMac },
+                      { value: 'box_ocr', label: '盒子 OCR', disabled: isMac },
                       { value: 'hearthpilot', label: 'HearthPilot' },
                       ...(sdkStrategyOptions.length > 0 || decisionMode === 'sdk'
                         ? [{ value: 'sdk', label: '外部策略 (SDK)' }]
