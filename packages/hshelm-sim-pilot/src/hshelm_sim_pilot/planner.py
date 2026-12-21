@@ -975,7 +975,7 @@ class HearthPilotPlanner:
                 os.environ["PATH"] = f"{dotnet_dir}{os.pathsep}{cur_path}"
 
         device = device_override or paths["device"]
-        from .portable_model import is_portable_model_path  # noqa: PLC0415
+        from ._training_metadata import is_portable_model_path  # noqa: PLC0415
 
         if is_portable_model_path(ckpt):
             portable_bridge = str((Path(__file__).resolve().parent / "portable_advisor_bridge.py").resolve())
