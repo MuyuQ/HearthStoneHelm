@@ -1754,6 +1754,7 @@ function createWindowsTray() {
     appTray.setToolTip('炉石星舵 · HearthStoneHelm');
     refreshWindowsTrayMenu();
     appTray.on('click', () => {
+      if (mainWindow && mainWindow === pendingSplashWindow) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isVisible() && !mainWindow.isMinimized()) mainWindow.focus();
         else showAndFocusMainWindow();
