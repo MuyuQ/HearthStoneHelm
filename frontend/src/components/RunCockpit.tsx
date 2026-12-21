@@ -3,6 +3,7 @@ import {
   Alert,
   App as AntdApp,
   Button,
+  Checkbox,
   Input,
   Modal,
   Popconfirm,
@@ -117,6 +118,11 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
   const hostPlatform = useMemo(() => detectHostPlatform(), []);
   const isMac = hostPlatform === 'darwin';
   const isWin = hostPlatform === 'win32';
+  const supportsWinAdminPref =
+    isWin && typeof window !== 'undefined' && Boolean(window.hsDesktop?.setAlwaysRunAsAdmin);
+  const [alwaysRunAsAdmin, setAlwaysRunAsAdmin] = useState<boolean>(() =>
+    Boolean(typeof window !== 'undefined' && window.hsDesktop?.initialAlwaysRunAsAdmin)
+  );
   const stopHotkeyTag = status?.hotkey_label || 'Ctrl+Q';
   const stopHotkeySpaced = stopHotkeyTag.replace('+', ' + ');
   const supportsBox = Boolean(
@@ -343,6 +349,45 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
       message.error(err instanceof Error ? err.message : '调整炉石窗口请求异常');
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!supportsWinAdminPref) return;
+    let cancelled = false;
+    void window.hsDesktop
+      ?.getUiPreferences?.()
+      .then((res) => {
+        if (!cancelled && res?.ok && typeof res.alwaysRunAsAdmin === 'boolean') {
+          setAlwaysRunAsAdmin(res.alwaysRunAsAdmin);
+        }
+      })
+      .catch(() => {});
+    const unsub = window.hsDesktop?.onUiPreferencesChanged?.((prefs) => {
+      if (typeof prefs?.alwaysRunAsAdmin === 'boolean') {
+        setAlwaysRunAsAdmin(prefs.alwaysRunAsAdmin);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [supportsWinAdminPref]);
+
+  const handleToggleAlwaysRunAsAdmin = async (checked: boolean) => {
+    if (!window.hsDesktop?.setAlwaysRunAsAdmin) return;
+    try {
+      const res = await window.hsDesktop.setAlwaysRunAsAdmin(checked);
+      if (res?.ok) {
+        setAlwaysRunAsAdmin(res.alwaysRunAsAdmin);
+        message.success(
+          res.alwaysRunAsAdmin
+            ? '已开启「始终以管理员身份启动」（可在定时与系统或托盘菜单随时关闭）'
+            : '已关闭「始终以管理员身份启动」'
+        );
+      }
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '保存启动权限设置失败');
     }
   };
 
@@ -822,9 +867,20 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
               : '网易炉石盒子（HSAng.exe）以管理员权限运行，其悬浮层可能拦截标准权限的鼠标点击；点击右侧按钮按需以管理员身份重启即可稳定挂机。'
           }
           action={
-            <Button size="small" type="primary" onClick={() => void handleRelaunchAsAdmin()}>
-              以管理员重启
-            </Button>
+            <Space direction="vertical" size={6} align="end">
+              <Button size="small" type="primary" onClick={() => void handleRelaunchAsAdmin()}>
+                以管理员重启
+              </Button>
+              {supportsWinAdminPref && (
+                <Checkbox
+                  checked={alwaysRunAsAdmin}
+                  onChange={(e) => void handleToggleAlwaysRunAsAdmin(e.target.checked)}
+                  style={{ fontSize: 12 }}
+                >
+                  始终以管理员启动
+                </Checkbox>
+              )}
+            </Space>
           }
         />
       )}
@@ -838,9 +894,20 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
           message="当前以标准权限运行（启动免 UAC 弹窗）"
           description="常规训练、评测、只读推荐及标准权限下的 HearthPilot 挂机均可直接使用；使用炉石盒子或控制管理员权限客户端时将按需提权。"
           action={
-            <Button size="small" onClick={() => void handleRelaunchAsAdmin()}>
-              切换管理员权限
-            </Button>
+            <Space direction="vertical" size={6} align="end">
+              <Button size="small" onClick={() => void handleRelaunchAsAdmin()}>
+                切换管理员权限
+              </Button>
+              {supportsWinAdminPref && (
+                <Checkbox
+                  checked={alwaysRunAsAdmin}
+                  onChange={(e) => void handleToggleAlwaysRunAsAdmin(e.target.checked)}
+                  style={{ fontSize: 12 }}
+                >
+                  始终以管理员启动
+                </Checkbox>
+              )}
+            </Space>
           }
         />
       )}

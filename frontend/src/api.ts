@@ -42,10 +42,25 @@ declare global {
       overlayLayout?: (height: number, stopRect: DOMRectInit | null) => void;
       platform: string;
       softwareRenderActive?: boolean;
+      initialAlwaysRunAsAdmin?: boolean;
       backendUrl?: string;
       initialThemeMode?: ThemeMode | null;
       notifyThemeChanged?: (isDark: boolean) => void;
       saveThemeMode?: (mode: ThemeMode, isDark: boolean) => void;
+      getUiPreferences?: () => Promise<{
+        ok: boolean;
+        alwaysRunAsAdmin: boolean;
+        isAdmin: boolean;
+        softwareRenderActive?: boolean;
+      }>;
+      setAlwaysRunAsAdmin?: (enabled: boolean) => Promise<{
+        ok: boolean;
+        alwaysRunAsAdmin: boolean;
+        isAdmin: boolean;
+      }>;
+      onUiPreferencesChanged?: (
+        callback: (prefs: { alwaysRunAsAdmin?: boolean }) => void
+      ) => () => void;
       rpcInvoke?: (req: {
         method?: string;
         path: string;
