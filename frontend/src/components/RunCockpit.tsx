@@ -1124,29 +1124,36 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
             </div>
           ) : (
             <div className="hs-utility-strip">
-              <Button
-                size="small"
-                loading={busyAction === 'enter'}
-                icon={<GameController size={14} weight="duotone" />}
-                onClick={handleEnterBattle}
-                style={{ borderRadius: 8 }}
-              >
-                进入传统对战
-              </Button>
+              <Tooltip title="仅自动拉起炉石并点进「传统对战 → 选择套牌」后停住，不会启动挂机">
+                <Button
+                  size="small"
+                  loading={busyAction === 'enter' || Boolean(status?.enter_battle?.running)}
+                  disabled={isRunning || Boolean(status?.restart_hs?.running)}
+                  icon={<GameController size={14} weight="duotone" />}
+                  onClick={handleEnterBattle}
+                  style={{ borderRadius: 8 }}
+                >
+                  {status?.enter_battle?.running ? '引导进传统对战中…' : '进入传统对战'}
+                </Button>
+              </Tooltip>
               <Popconfirm
                 title="确认重启炉石传说客户端？"
+                description="会关闭炉石并清空日志后重新拉起至主界面，重启后保持待机，不会自动挂机。"
                 okText="重启炉石"
                 cancelText="取消"
                 onConfirm={handleRestartHS}
               >
-                <Button
-                  size="small"
-                  loading={busyAction === 'restart_hs'}
-                  icon={<ArrowsClockwise size={14} />}
-                  style={{ borderRadius: 8 }}
-                >
-                  重启炉石
-                </Button>
+                <Tooltip title="重启炉石并回到主界面待机，不会自动启动挂机">
+                  <Button
+                    size="small"
+                    loading={busyAction === 'restart_hs' || Boolean(status?.restart_hs?.running)}
+                    disabled={Boolean(status?.enter_battle?.running)}
+                    icon={<ArrowsClockwise size={14} />}
+                    style={{ borderRadius: 8 }}
+                  >
+                    {status?.restart_hs?.running ? '重启炉石中…' : '重启炉石'}
+                  </Button>
+                </Tooltip>
               </Popconfirm>
               <Popconfirm
                 title="确认立即认输当前对局？"
@@ -1165,6 +1172,35 @@ export const RunCockpit: React.FC<RunCockpitProps> = ({
                 </Button>
               </Popconfirm>
             </div>
+          )}
+          {!advising && !isRunning && (status?.enter_battle?.running || status?.restart_hs?.running) && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginTop: 10, borderRadius: 10 }}
+              message={
+                status?.restart_hs?.running
+                  ? '正在重启炉石客户端（到达主界面后自动停住，不会启动挂机）'
+                  : '正在引导进入传统对战（到达选择套牌页后自动停住，不会启动挂机）'
+              }
+              action={
+                <Button
+                  size="small"
+                  danger
+                  onClick={async () => {
+                    try {
+                      const res = await api.cancelAll();
+                      message.info(res.message || '已取消当前引导操作');
+                      await onRefreshStatus();
+                    } catch (err) {
+                      message.error(err instanceof Error ? err.message : '取消失败');
+                    }
+                  }}
+                >
+                  取消
+                </Button>
+              }
+            />
           )}
         </div>
       </div>
