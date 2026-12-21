@@ -70,6 +70,8 @@ def read_portable_manifest(path: str | Path) -> dict[str, Any]:
                 raise ValueError(f"便携模型清单格式无效：{p}")
             return data
     raise FileNotFoundError(f"未找到便携模型：{path}")
+
+
 EVENT_PREFIX = "__HP_EVENT__"
 RESUME_STATE_FILENAME = "resume_state.json"
 OPTIMIZER_STATE_FILENAME = "optimizer.pt"

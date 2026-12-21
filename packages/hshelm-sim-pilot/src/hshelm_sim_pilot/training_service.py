@@ -360,6 +360,7 @@ class HearthPilotTrainingService:
             d.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
+        self._hw_probe_lock = threading.Lock()
         self._model_switch_lock = threading.Lock()
         self._job_start_lock = threading.Lock()
         self._hw_cache: Optional[tuple[float, dict[str, Any]]] = None
@@ -602,16 +603,32 @@ class HearthPilotTrainingService:
     def hardware_info(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
-            if self._hw_cache is not None and (now - self._hw_cache[0]) < 15.0:
+            if (
+                self._hw_cache is not None
+                and (now - self._hw_cache[0]) < 60.0
+                and not self._cuda_upgraded
+            ):
                 return dict(self._hw_cache[1])
-            force_sub = self._cuda_upgraded
-        spec = _detect_hardware_spec(
-            project_root=self._project_root,
-            force_subprocess_probe=force_sub,
-        )
-        with self._lock:
-            self._hw_cache = (now, dict(spec))
-        return spec
+        with self._hw_probe_lock:
+            now = time.monotonic()
+            with self._lock:
+                if (
+                    self._hw_cache is not None
+                    and (now - self._hw_cache[0]) < 60.0
+                    and not self._cuda_upgraded
+                ):
+                    return dict(self._hw_cache[1])
+                force_sub = self._cuda_upgraded
+            spec = _detect_hardware_spec(
+                project_root=self._project_root,
+                force_subprocess_probe=force_sub,
+            )
+            finished_at = time.monotonic()
+            with self._lock:
+                if force_sub:
+                    self._cuda_upgraded = False
+                self._hw_cache = (finished_at, dict(spec))
+            return dict(spec)
 
     def cuda_upgrade_status(self) -> dict[str, Any]:
         with self._cuda_lock:
@@ -690,6 +707,12 @@ class HearthPilotTrainingService:
                     self._cuda_ok = False
                     self._cuda_error = err_msg
             finally:
+                try:
+                    from .hardware import invalidate_torch_probe_cache
+
+                    invalidate_torch_probe_cache()
+                except Exception:
+                    pass
                 with self._lock:
                     self._hw_cache = None
                 with self._cuda_lock:
