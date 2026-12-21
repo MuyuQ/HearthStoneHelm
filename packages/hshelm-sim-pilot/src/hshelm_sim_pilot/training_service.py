@@ -58,14 +58,11 @@ from .planner import (
     probe_hearthpilot_environment,
     resolve_hearthpilot_paths,
 )
-from .portable_model import (
+from ._training_metadata import (
     PORTABLE_MANIFEST_FILENAME,
     is_portable_model_path,
     is_portable_zip_bytes,
     read_portable_manifest,
-    validate_portable_model,
-)
-from .training_worker import (
     EVENT_PREFIX,
     OPTIMIZER_STATE_FILENAME,
     RESUME_STATE_FILENAME,
@@ -1662,6 +1659,7 @@ class HearthPilotTrainingService:
                         raise ValueError(f"压缩包内未找到 {PORTABLE_MANIFEST_FILENAME}。")
                     manifest_path = found[0]
 
+                from .portable_model import validate_portable_model
                 portable_info = validate_portable_model(manifest_path)
             except Exception:
                 shutil.rmtree(dest_dir, ignore_errors=True)
